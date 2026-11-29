@@ -12,7 +12,9 @@
 #
 # Workflow:
 #   offline (run_islanding):  add_frequency_security! embeds the limits of every island in
-#                             network_data["frequency_islands"]
+#                             network_data["frequency_islands"], from the run's requirements
+#                             (network_data["max_rocof"], ..., embedded by run_islanding) or else
+#                             the settings below
 #   model (build_custom_pf):  constraint_island_frequency_security, when that key exists
 #   report (run_islanding):   print_frequency_security, with calc_scheduled_import (also used by the GUI)
 #
@@ -22,6 +24,8 @@
 
 # ==================== Frequency security settings ====================
 const NOMINAL_FREQUENCY = 60.0          # Hz (base_freq in dynamic.py)
+
+# requirements: defaults, a run may set its own (run_islanding's max_rocof, max_qss_deviation, min_nadir_frequency)
 const MAX_ROCOF = 0.5                   # Hz/s, initial rate of change of frequency
 const MAX_QSS_DEVIATION = 0.3           # Hz, deviation of the settling frequency
 const MIN_NADIR_FREQUENCY = 59.5        # Hz, first UFLS stage of the PSS®E model
@@ -267,12 +271,12 @@ function simulate_frequency_nadir(params, deficit)
 end
 
 """
-Largest deficit (pu) whose SFR nadir stays at or above `MIN_NADIR_FREQUENCY`. A larger
+Largest deficit (pu) whose SFR nadir stays at or above `min_nadir_frequency` (Hz). A larger
 deficit always gives a deeper nadir, so the crossing is unique and bisection finds it.
 The model is symmetric, so the same limit keeps a surplus island's peak equally far above f0.
 """
-function search_nadir_limit(params)
-    clears_ufls(deficit) = simulate_frequency_nadir(params, deficit) >= MIN_NADIR_FREQUENCY
+function search_nadir_limit(params, min_nadir_frequency=MIN_NADIR_FREQUENCY)
+    clears_ufls(deficit) = simulate_frequency_nadir(params, deficit) >= min_nadir_frequency
 
     # bracket the crossing
     low = 0.0
@@ -302,12 +306,19 @@ end
 
 Offline, once per island: compute the RoCoF, quasi-steady-state and nadir limits on each
 island's scheduled import and embed them in `network_data["frequency_islands"]`, where the
-optimization model reads them. Islands without synchronous inertia are skipped, since the
-SFR model does not apply to them.
+optimization model reads them. The requirements are `network_data["max_rocof"]` (Hz/s),
+`"max_qss_deviation"` (Hz) and `"min_nadir_frequency"` (Hz) when the run embedded them, and
+the settings at the top of this file otherwise; each island keeps them as `"requirements"`.
+Islands without synchronous inertia are skipped, since the SFR model does not apply to them.
 """
 function add_frequency_security!(network_data, target_lines, dyr_file)
     machines = read_dyr_machine_data(dyr_file)
     frequency_islands = Dict{String,Any}[]
+    requirements = Dict(
+        "rocof" => get(network_data, "max_rocof", MAX_ROCOF),                       # Hz/s
+        "qss" => get(network_data, "max_qss_deviation", MAX_QSS_DEVIATION),         # Hz
+        "nadir" => get(network_data, "min_nadir_frequency", MIN_NADIR_FREQUENCY),   # Hz
+    )
 
     for island_buses in calc_islands_after_opening(network_data, target_lines)
         boundary_arcs = calc_island_boundary_arcs(network_data, target_lines, island_buses)
@@ -320,15 +331,16 @@ function add_frequency_security!(network_data, target_lines, dyr_file)
         end
 
         limits = Dict(
-            "rocof" => 2 * params["inertia"] * MAX_ROCOF / NOMINAL_FREQUENCY,
-            "qss" => (params["damping"] + params["governor_gain"]) * MAX_QSS_DEVIATION / NOMINAL_FREQUENCY,
-            "nadir" => search_nadir_limit(params),
+            "rocof" => 2 * params["inertia"] * requirements["rocof"] / NOMINAL_FREQUENCY,
+            "qss" => (params["damping"] + params["governor_gain"]) * requirements["qss"] / NOMINAL_FREQUENCY,
+            "nadir" => search_nadir_limit(params, requirements["nadir"]),
         )
 
         push!(frequency_islands, merge(params, Dict(
             "buses" => sort(collect(island_buses)),
             "boundary_arcs" => boundary_arcs,
             "limits" => limits,
+            "requirements" => requirements,     # kept apart from the limits, which the model takes the tightest of
         )))
     end
 
@@ -370,6 +382,10 @@ function print_frequency_security(network_data, result)
 
     println("---------------------------")
     println("Frequency security (limits on each island's scheduled import)")
+    if !isempty(network_data["frequency_islands"])
+        requirements = first(network_data["frequency_islands"])["requirements"]
+        println("requirements: RoCoF $(requirements["rocof"]) Hz/s, QSS deviation $(requirements["qss"]) Hz, nadir $(requirements["nadir"]) Hz")
+    end
     for island in network_data["frequency_islands"]
         limits = island["limits"]
         scheduled_import = calc_scheduled_import(network_data, result, island)

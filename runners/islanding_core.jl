@@ -212,10 +212,14 @@ Load shedding penalties are expected to already be applied to the network via
 same case/objective don't overwrite each other.
 
 `frequency_security=true` limits each island's scheduled import by its RoCoF,
-quasi-steady-state and nadir bounds (see frequency.jl); it needs the case .dyr.
+quasi-steady-state and nadir bounds (see frequency.jl); it needs the case .dyr. The
+requirements are `max_rocof` (Hz/s), `max_qss_deviation` (Hz) and `min_nadir_frequency` (Hz),
+by default the settings of frequency.jl.
 
 `voltage_security=true` wraps the solve in the loop between the optimizer and the
-voltage collapse indicator of each island (see voltage.jl); it needs the AC model.
+voltage collapse indicator of each island (see voltage.jl); it needs the AC model. A bus is
+critical above `indicator_threshold`, and a shed is sized to bring the worst bus to
+`indicator_target`, below it; by default the settings of voltage.jl.
 
 `simulator` picks the dynamic simulation run after the export: "psse"
 (psse_scripts/dynamic.py) or "andes" (andes_scripts/dynamic.py). `open_report=false`
@@ -265,6 +269,11 @@ function run_islanding(network_data;
     output_tag=nothing,
     frequency_security::Bool=false,
     voltage_security::Bool=false,
+    max_rocof::Real=MAX_ROCOF,
+    max_qss_deviation::Real=MAX_QSS_DEVIATION,
+    min_nadir_frequency::Real=MIN_NADIR_FREQUENCY,
+    indicator_threshold::Real=INDICATOR_THRESHOLD,
+    indicator_target::Real=INDICATOR_TARGET,
     simulator::AbstractString="psse",
     open_report::Bool=true,
     html_report::Bool=true,
@@ -275,6 +284,7 @@ function run_islanding(network_data;
 )
     simulator in ("psse", "andes") || error("unknown simulator \"$simulator\", use \"psse\" or \"andes\"")
     voltage_security && opf_model != "AC" && error("voltage_security needs the AC model (bus voltages and reactive power)")
+    voltage_security && indicator_target >= indicator_threshold && error("indicator_target ($indicator_target) must be below indicator_threshold ($indicator_threshold)")
     target_zone !== nothing && target_area !== nothing && error("give target_zone or target_area, not both: a study is by zone or by area")
     report_stage(stage) = progress === nothing || progress(stage)
 
@@ -319,6 +329,11 @@ function run_islanding(network_data;
         uniform_penalty=uniform_penalty,
         frequency_security=frequency_security,
         voltage_security=voltage_security,
+        max_rocof=max_rocof,
+        max_qss_deviation=max_qss_deviation,
+        min_nadir_frequency=min_nadir_frequency,
+        indicator_threshold=indicator_threshold,
+        indicator_target=indicator_target,
         run_dynamic_sim=run_dynamic_sim,
         simulator=simulator,
         open_report=open_report,
@@ -341,6 +356,13 @@ function run_islanding(network_data;
     end
     power_model = PowerModelType[opf_model]
     network_data["lambda"] = lambda
+
+    # security requirements, read by frequency.jl and voltage.jl (always embedded, so none is left from an earlier run)
+    network_data["max_rocof"] = max_rocof
+    network_data["max_qss_deviation"] = max_qss_deviation
+    network_data["min_nadir_frequency"] = min_nadir_frequency
+    network_data["indicator_threshold"] = indicator_threshold
+    network_data["indicator_target"] = indicator_target
 
     # frequency limits on each island's import, computed offline once per island
     if frequency_security
@@ -397,7 +419,7 @@ function run_islanding(network_data;
     )
     if voltage_security
         # distance between the indicator threshold and the worst bus indicator, positive when verified
-        run_info["voltage_margin"] = round(INDICATOR_THRESHOLD - result["voltage_security"]["worst_indicator"], digits=4)
+        run_info["voltage_margin"] = round(indicator_threshold - result["voltage_security"]["worst_indicator"], digits=4)
     end
     if target_zone !== nothing
         run_info["target_zone"] = target_zone

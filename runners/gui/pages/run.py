@@ -246,9 +246,18 @@ class RunForm:
                     )
 
             with theme.Section("Security and simulation") as security_section:
+                # each security's requirements, on one line under its box while it is on
+                self.frequency_security = ui.checkbox("Frequency security", on_change=self._changed)
+                # widths in proportion to what each field holds; the line wraps before a value is cut
+                with theme.line().classes("requirements") as self.frequency_box:
+                    self.max_rocof = ui.number(min=0, prefix="RoCoF ≤", suffix="Hz/s").style("flex: 12 1 0; min-width: 116px")
+                    self.max_qss_deviation = ui.number(min=0, prefix="Δf ≤", suffix="Hz").style("flex: 9 1 0; min-width: 84px")
+                    self.min_nadir_frequency = ui.number(min=0, prefix="nadir ≥", suffix="Hz").style("flex: 11 1 0; min-width: 104px")
+                self.voltage_security = ui.checkbox("Voltage security", on_change=self._changed)
+                with theme.line().classes("requirements") as self.voltage_box:
+                    self.indicator_threshold = ui.number(min=0, max=1, prefix="threshold").classes("grow")
+                    self.indicator_target = ui.number(min=0, max=1, prefix="shed target").classes("grow")
                 with theme.stack():
-                    self.frequency_security = ui.checkbox("Frequency security")
-                    self.voltage_security = ui.checkbox("Voltage security")
                     self.run_dynamic_sim = ui.checkbox("Dynamic simulation", value=True, on_change=self._changed)
                 with theme.fields():
                     theme.label("Simulator")
@@ -582,6 +591,11 @@ class RunForm:
             "others": self.others.value,
             "frequency_security": self.frequency_security.value,
             "voltage_security": self.voltage_security.value,
+            "max_rocof": self.max_rocof.value,
+            "max_qss_deviation": self.max_qss_deviation.value,
+            "min_nadir_frequency": self.min_nadir_frequency.value,
+            "indicator_threshold": self.indicator_threshold.value,
+            "indicator_target": self.indicator_target.value,
             "run_dynamic_sim": self.run_dynamic_sim.value,
             "simulator": self.simulator.value,
             # PSS®E always writes and opens its report; without a simulation there is none
@@ -647,6 +661,11 @@ class RunForm:
 
             self.frequency_security.set_value(values["frequency_security"])
             self.voltage_security.set_value(values["voltage_security"])
+            self.max_rocof.set_value(values["max_rocof"])
+            self.max_qss_deviation.set_value(values["max_qss_deviation"])
+            self.min_nadir_frequency.set_value(values["min_nadir_frequency"])
+            self.indicator_threshold.set_value(values["indicator_threshold"])
+            self.indicator_target.set_value(values["indicator_target"])
             self.run_dynamic_sim.set_value(values["run_dynamic_sim"])
             self.simulator.set_value(values["simulator"])
             self.open_report.set_value(values["open_report"])
@@ -824,6 +843,8 @@ class RunForm:
             self.run_dynamic_sim.enable()
             self.frequency_security.enable()
             self.dyr_message.text = ""
+        self.frequency_box.set_visibility(bool(self.frequency_security.value))
+        self.voltage_box.set_visibility(bool(self.voltage_security.value))
         self.simulator.set_enabled(bool(self.run_dynamic_sim.value))
 
         # only the ANDES script can leave its report unwritten or closed

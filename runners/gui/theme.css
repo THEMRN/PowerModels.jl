@@ -1378,6 +1378,28 @@ body:has(#popup[aria-hidden="false"]) .q-page-container {
   font-size: 16px;
   color: var(--ink-3);
 }
+.q-field__prefix {
+  padding-right: 5px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+/* a security's requirements on one line (Run form): tight fields, a second line before a value is cut */
+.requirements {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.requirements .q-field__control {
+  padding-left: 6px;
+  padding-right: 6px;
+}
+.requirements .q-field__prefix {
+  padding-right: 3px;
+}
+.requirements .q-field__suffix {
+  padding-left: 3px;
+}
 .q-field__suffix {
   padding-left: 5px;
   font-size: 12px;

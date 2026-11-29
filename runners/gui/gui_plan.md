@@ -291,6 +291,11 @@ Version 2 since 2026-11-21 (the heading keeps its name, as the phases refer to i
   },
   "frequency_security": false,
   "voltage_security": false,
+  "max_rocof": 0.5,
+  "max_qss_deviation": 0.3,
+  "min_nadir_frequency": 59.5,
+  "indicator_threshold": 0.4,
+  "indicator_target": 0.35,
   "run_dynamic_sim": true,
   "simulator": "andes",
   "open_report": true,
@@ -307,6 +312,8 @@ Version 2 since 2026-11-21 (the heading keeps its name, as the phases refer to i
 | `flow_model` | `squared`, `abs_sum`, `combined` |
 | `boundary.kind` | `zone` or `area`: the lines are that group's boundary lines and its buses orient the flows. `bus_pairs`: the lines come from `find_branches_by_bus_pairs` and nothing is oriented |
 | `penalties` | All values are multiples of λ. `uniform` (if not null) applies to every load and ignores the rest. Otherwise the `rows` apply in their order, a later row over an earlier one where they reach the same bus, and `others` goes to the loads no row reaches; `others: null` keeps today's default of 1e4 absolute for them (`add_load_shedding_penalty!`). A row is a `zone` or an `area` (of the study's kind only) or a `bus` (`name` its number); `except: true` on a zone or area row means every bus outside it. Two rows for the same place are allowed: the lower one counts |
+| `max_rocof`, `max_qss_deviation`, `min_nadir_frequency` | since 2026-11-28, optional (missing means the defaults of `frequency.jl`, 0.5 Hz/s, 0.3 Hz and 59.5 Hz): the requirements the frequency limits come from, the largest initial RoCoF (Hz/s), the largest deviation of the settling frequency (Hz) and the lowest nadir (Hz, below 60). Used and checked only with `frequency_security`; the form shows them under its box while it is ticked |
+| `indicator_threshold`, `indicator_target` | since 2026-11-28, optional (missing means the defaults of `voltage.jl`, 0.4 and 0.35): a bus above the threshold is critical, and a shed is sized to bring the worst bus to the target, which must be below the threshold (a target at or above it would size the shed the wrong way). Used and checked only with `voltage_security` |
 | `open_report` | since 2026-11-21, optional (missing means `true`): `false` makes `run_islanding` pass `--no-open` to the simulation script, so the ANDES report is written but not opened in the browser. The PSS®E script ignores it and always opens its report, so the form greys the box for PSS®E |
 | `html_report` | since 2026-11-23 (phase 13), optional (missing means `false`, the GUI's default, so older settings and presets come in unticked): `false` makes `run_islanding` pass `--no-html` to the ANDES script, which then writes no HTML report (the Dynamics tab draws the channels). The PSS®E script never gets the flag and always writes its report, so the form greys the box for PSS®E and sends `true` |
 | `output_tag` | suffix of the results folder; empty means none |
@@ -360,6 +367,7 @@ A run that throws leaves `"started"`, and History shows that as incomplete.
   "load_shedding_penalties": {"3005": 1250.0},
   "uniform_shedding": false, "uniform_penalty": 0.0,
   "frequency_security": false, "voltage_security": false,
+  "max_rocof": 0.5, "max_qss_deviation": 0.3, "min_nadir_frequency": 59.5, "indicator_threshold": 0.4, "indicator_target": 0.35,
   "run_dynamic_sim": true, "simulator": "andes", "open_report": true, "html_report": true, "output_tag": "spartanb_2.5",
   "gui_settings": null,
   "files": {"excel": "pm_res_flow_shed_<ts>.xlsx", "raw": "...", "report": "dynamic_channels_<now>.html", "channels": "output_andes_<now>.csv.gz"},
@@ -368,7 +376,7 @@ A run that throws leaves `"started"`, and History shows that as incomplete.
 }
 ```
 
-The report name is `dynamic.py`'s own `dynamic_channels_<now>.html`, whose stamp is the script's, not the run's. `run_islanding` finds it after the simulation as the newest such file modified after the run started (`find_new_file`), and finds the ANDES channel file `output_andes_<now>.csv.gz` the same way as `files.channels` (since 2026-11-23; `null` for PSS®E and without a simulation). `html_report` is recorded since 2026-11-23; with it `false` the report is `null`. `run_info.json` keeps its keys, because the Python report reads them. It gained `target_area` in phase 2 and `group_kind` in phase 4b; the ANDES report uses both.
+The report name is `dynamic.py`'s own `dynamic_channels_<now>.html`, whose stamp is the script's, not the run's. `run_islanding` finds it after the simulation as the newest such file modified after the run started (`find_new_file`), and finds the ANDES channel file `output_andes_<now>.csv.gz` the same way as `files.channels` (since 2026-11-23; `null` for PSS®E and without a simulation). `html_report` is recorded since 2026-11-23; with it `false` the report is `null`. The five security requirements are recorded since 2026-11-28, as the run used them (the defaults when their security was off), and History's Load into Run carries them over for a script's run. `run_info.json` keeps its keys, because the Python report reads them. It gained `target_area` in phase 2 and `group_kind` in phase 4b; the ANDES report uses both.
 
 ### Preset file
 
@@ -431,11 +439,12 @@ A group's name is its record name, or its number when it has no record, as in `c
 - `frequency`, one entry per island that has frequency limits (an empty list when no island has inertia):
   - `island_bus`, `n_buses`, `gens`, `governors`
   - `H` (s), and `K` and `D` (pu on the system base)
+  - `requirements` (since 2026-11-28): `rocof` (Hz/s), `qss` and `nadir` (Hz), the requirements the limits come from
   - `limits_mw` (`rocof`, `qss`, `nadir`), `binding`
   - `scheduled_import_mw`, positive into the island, which is the opposite sign of the boundary flows. The limits hold in both directions, so an island is within them when the import's magnitude is at most the binding limit (for example −342.15 MW against 592.4 MW).
   - since 2026-11-21, the frequency once the lines open, in Hz to 3 decimals:
     - `extreme`: `nadir` for an island that imports (it loses power and its frequency falls), or `peak` for one that exports;
-    - `limit_hz`: what the nadir limit keeps it from passing (`MIN_NADIR_FREQUENCY`, 59.5 Hz, or as far above f0 for a peak);
+    - `limit_hz`: what the nadir limit keeps it from passing (the run's lowest nadir, `requirements.nadir`, or as far above f0 for a peak);
     - `predicted_hz`: `simulate_frequency_nadir` of `frequency.jl` at the scheduled import (for a peak, mirrored about f0);
     - `simulated_hz`, `simulated_bus` and `simulated_time_s` (absolute, s): the lowest (for a peak, the highest) bus frequency of the island's buses after the trip, from `frequency_stats.json`. All `null` without that record.
 - `frequency_simulation`, since 2026-11-21, where the simulated frequency stands: `null` when the simulation was off, otherwise `status` `pending` (the first summary), `not_reported` (PSS®E), `no_record`, or `simulated` with `event_time_s`, `end_time_s` and `stopped_early`.
@@ -443,7 +452,7 @@ A group's name is its record name, or its number when it has no record, as in `c
 - `voltage`, from `result["voltage_security"]`:
   - `verified`, `rounds`, `worst_indicator`;
   - `details`, one entry per round:
-    - `round`, `termination_status` and `indicator_threshold`;
+    - `round`, `termination_status`, `indicator_threshold` and (since 2026-11-28) `indicator_target`;
     - `islands`, one entry per island. Each has a `status` of `checked`, `no_generator` or `power_flow_failed` and its `bus` and `n_buses`. A checked island also has:
       - `n_with_generation`, `n_holding_voltage`;
       - `at_upper_limit`, `at_lower_limit` (bus numbers);
@@ -2459,3 +2468,21 @@ Test folders added: `ACTIVSg500_flow_shed_gui_test_cmp_pen0.5-2`, `_pen1.5-1.5`,
 - **Network.** Set penalty plain while nothing is selected and soft blue with zone SECOND selected.
 
 Test folder added: `savnw_flow_shed_gui_test_colors`.
+
+**Security requirements in the Run form (2026-11-28), at the user's request:** "settings for threshold for voltage security, rocof, setteling and nadir limits".
+
+*What changed:*
+- **Julia.** The requirements of `frequency.jl` (`MAX_ROCOF`, `MAX_QSS_DEVIATION`, `MIN_NADIR_FREQUENCY`) and of `voltage.jl` (`INDICATOR_THRESHOLD`, `INDICATOR_TARGET`) stay as `const`s, now the defaults. `run_islanding` takes keyword arguments of the same names in lower case and embeds them in the network data, where `add_frequency_security!` and `solve_voltage_secure_opf` read them. Each frequency island keeps its `requirements` (Hz/s, Hz) apart from its `limits`, and each voltage round its `indicator_target`. `voltage_margin` in `run_info.json` uses the run's threshold.
+- **The shed target is a fifth setting.** The user asked for the threshold only, but a threshold at or under the fixed target (0.35) would size the shed the wrong way. The form, the worker and `run_islanding` refuse a target that is not below the threshold.
+- **The form.** Under each security box while it is ticked, one line of fields with the name and the unit inside each (`RoCoF ≤ 0.5 Hz/s`, `Δf ≤ 0.3 Hz`, `nadir ≥ 59.5 Hz`; `threshold 0.4`, `shed target 0.35`), tight (`.requirements` in `theme.css`), wrapping to a second line in a narrow section before a value is cut. A first version with one row per value took too much height.
+- **Elsewhere.** Compare shows each security with its requirements, so runs that differ only in one show the difference. The Frequency tab says what requirements the limits come from, and the Voltage tab and the voltage details give the shed target.
+
+*How it was verified* (`send_jobs.py`, and a test instance on 8091):
+- ACTIVSg500 SPARTANB at the defaults gave the same nadir limit as before, 592.4 MW. With 0.25 Hz/s, 0.15 Hz and 59.7 Hz, the RoCoF and QSS limits halved (49.44 → 24.72 MW, 72.75 → 36.38 MW), the nadir limits scaled by 0.3/0.5 (32.03 → 19.22 MW, 592.4 → 355.44 MW), and `limit_hz` was 59.7 Hz (60.3 Hz for the peak of the island that exports).
+- savnw with voltage security at the defaults matched `gui_test_check_volt` (objective 30642.40, worst indicator 0.396, one round). At threshold 0.3 and target 0.25 the sheds were sized towards 0.25, and a target of 0.35 was refused.
+
+*Seen, not changed:* at threshold 0.3 on savnw, rounds 2 and 3 were LOCALLY_INFEASIBLE and the loop still reported "verified", because the indicator is checked on whatever point the solve returned. That was already so before this change.
+
+- From the form (test instance): the preset "savnw; island on top" loaded without "changed"; a run with 0.25 Hz/s, 0.15 Hz, 59.75 Hz, threshold 0.38 and shed target 0.33 reached the worker with those values (settings file, `limit_hz` 59.75, simulated nadir 59.873 Hz); the Frequency and Voltage tabs showed them; Compare showed both securities with their values beside an older run at the defaults. `check_results_tables.py` passed (511 checks) on the `send_jobs.py` log.
+
+Test folders added: `ACTIVSg500_flow_shed_gui_test_req_default`, `_req_freq`, `savnw_flow_shed_gui_test_req_vdefault`, `_req_volt`, `_req_form`.

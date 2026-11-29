@@ -431,6 +431,20 @@ def find_frequency_table(summary):
     return columns, rows, []
 
 
+def describe_frequency_requirements(summary):
+    """
+    The requirements the run's limits come from, as a sentence; "" for a run kept before
+    2026-11-28, whose islands do not carry them.
+    """
+    requirements = summary["frequency"][0].get("requirements")
+    if not requirements:
+        return ""
+    return (
+        f"From the requirements: RoCoF at most {requirements['rocof']:g} Hz/s, settling frequency within "
+        f"{requirements['qss']:g} Hz of nominal, nadir at least {requirements['nadir']:g} Hz."
+    )
+
+
 def find_nadir_table(summary):
     """
     (columns, rows, footers) of each island's frequency once the lines open: its nadir (an island
@@ -913,6 +927,9 @@ class ResultsView:
                 return
             with ui.element("div").classes("table-block"):
                 theme.eyebrow("Limits on the import")
+                requirements = describe_frequency_requirements(summary)
+                if requirements:
+                    theme.hint(requirements)
                 theme.data_table(*find_frequency_table(summary))
                 theme.hint(
                     "The scheduled import is positive into the island, the opposite sign of the boundary flows. "
@@ -944,6 +961,8 @@ class ResultsView:
                 theme.fact("Worst indicator", theme.format_number(voltage["worst_indicator"], 3))
                 if voltage["details"]:
                     theme.fact("Indicator threshold", str(voltage["details"][0]["indicator_threshold"]))
+                    if voltage["details"][0].get("indicator_target") is not None:     # kept before 2026-11-28 without it
+                        theme.fact("Shed target", str(voltage["details"][0]["indicator_target"]))
             with theme.line():
                 details_button = theme.button(
                     "Details", kind="soft", on_click=lambda: self.details.open(record, describe_run_name(record))

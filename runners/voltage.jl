@@ -13,14 +13,16 @@
 # One round of the loop (solve_voltage_secure_opf):
 #   1. solve the pre-event optimization
 #   2. solve each island's power flow with the boundary lines removed
-#   3. compute B_j at every load bus; all at or below INDICATOR_THRESHOLD: verified, stop
+#   3. compute B_j at every load bus; all at or below the threshold: verified, stop
 #   4. otherwise size a shed at the worst bus from ΔB = [T][J]^-1 [ΔP; ΔQ], in pieces that end
 #      at the first generator reaching or leaving its reactive limit, where the island state
 #      and the matrices are rebuilt
 #   5. hand the shed back to the optimization as a lower bound on the shed of those loads
 #
 # Workflow:
-#   loop (run_islanding):     solve_voltage_secure_opf, in place of the single solve
+#   loop (run_islanding):     solve_voltage_secure_opf, in place of the single solve, with the run's
+#                             network_data["indicator_threshold"] and "indicator_target" (embedded by
+#                             run_islanding) or else the settings below
 #   model (build_custom_pf):  constraint_voltage_shed_requirement, for loads with "voltage_shed"
 #
 # This file is included into the PowerModels module by src/prob/opf.jl, so `using PowerModels`
@@ -28,6 +30,7 @@
 
 
 # ==================== Voltage viability settings ====================
+# threshold and target: defaults, a run may set its own (run_islanding's indicator_threshold, indicator_target)
 const INDICATOR_THRESHOLD = 0.4         # B_thr, a bus above it is critical (published 0.35 to 0.5, calibrate per system)
 const INDICATOR_TARGET = 0.35           # a shed is sized to bring the worst bus here, below the threshold (Tuan, Fig. IV.1)
 const MAX_VOLTAGE_ROUNDS = 10           # rounds of the loop between the optimizer and the indicator
@@ -332,24 +335,24 @@ function calc_shed_to_limit_event(island, response)
 end
 
 """
-    size_island_shed!(island)
+    size_island_shed!(island, threshold, target)
 
 Step 4 of the loop: shed load in the island, piece by piece, until every indicator is at or
-below the threshold (Tuan et al., Fig. IV.2). A piece is shed at the bus with the largest
+below `threshold` (Tuan et al., Fig. IV.2). A piece is shed at the bus with the largest
 indicator that still has load, and sized by the linear response to bring the worst indicator
-to `INDICATOR_TARGET`. It ends earlier at the load left at the bus, or at the first generator
+to `target`, below the threshold. It ends earlier at the load left at the bus, or at the first generator
 reaching or leaving its reactive limit. After every piece the island power flow is solved
 again, so the next one starts from rebuilt matrices. The island is left in the state after
 the shed. Returns the shed at each island bus (pu).
 """
-function size_island_shed!(island)
+function size_island_shed!(island, threshold=INDICATOR_THRESHOLD, target=INDICATOR_TARGET)
     shed = zeros(length(island.buses))
 
     for _ in 1:MAX_SHED_PIECES
         load_buses = find_load_buses(island)
         indicators = abs.(first(calc_voltage_indicators(island)))
         worst = argmax(indicators)
-        indicators[worst] > INDICATOR_THRESHOLD || break
+        indicators[worst] > threshold || break
 
         # bus to shed at
         with_load = findall(bus -> island.pd[bus] > MIN_SHED_PIECE, load_buses)
@@ -359,7 +362,7 @@ function size_island_shed!(island)
         # size of the piece
         response = calc_shed_response(island, shed_bus)
         response.indicator[worst] < 0 || break                  # a shed there does not lower the worst indicator
-        piece = (INDICATOR_TARGET - indicators[worst]) / response.indicator[worst]
+        piece = (target - indicators[worst]) / response.indicator[worst]
         piece = min(piece, calc_shed_to_limit_event(island, response))
         piece = min(max(piece, MIN_SHED_PIECE), island.pd[shed_bus])
 
@@ -504,19 +507,24 @@ end
 Solve the pre-event optimization (`solve_custom_opf`) inside the voltage loop: after each
 solve, every island left by opening `target_lines` is checked with the voltage indicator, and
 where a bus is above the threshold a preemptive shed is sized and handed back to the next
-solve as `load["voltage_shed"]`. Objectives without load shedding are only checked.
+solve as `load["voltage_shed"]`. Objectives without load shedding are only checked. The
+threshold and the target a shed is sized to are `network_data["indicator_threshold"]` and
+`"indicator_target"` when the run embedded them, and the settings at the top of this file otherwise.
 
 `activity(step, detail)` is told each part of a round as it starts ("voltage round 2",
 "building the optimization model"), and `before_solve` goes to every `solve_custom_opf`.
 
 Returns the result of the last solve, with `result["voltage_security"]`: `"verified"`,
 `"rounds"`, the `"worst_indicator"` of the last round, and `"details"`, one entry per round
-(round, optimization status, threshold, and each island: `calc_island_voltage` with its worst
+(round, optimization status, threshold and target, and each island: `calc_island_voltage` with its worst
 indicator and the `calc_island_shed` sized there, or only its status when it was not checked).
 """
 function solve_voltage_secure_opf(network_data, model_type, optimizer, target_lines; activity=(step, detail) -> nothing, before_solve=nothing)
     base_mva = network_data["baseMVA"]
     can_shed = contains(network_data["objective"], "shed")
+    threshold = get(network_data, "indicator_threshold", INDICATOR_THRESHOLD)
+    target = get(network_data, "indicator_target", INDICATOR_TARGET)
+    target < threshold || error("the indicator target ($target) must be below the threshold ($threshold)")
     for (_, load) in network_data["load"]
         delete!(load, "voltage_shed")               # requirements of an earlier run
     end
@@ -547,7 +555,7 @@ function solve_voltage_secure_opf(network_data, model_type, optimizer, target_li
         admittance = calc_admittance_matrix(opened_network)
 
         println("---------------------------")
-        println("Voltage viability, round $round: optimization $(result["termination_status"]), indicator threshold $INDICATOR_THRESHOLD")
+        println("Voltage viability, round $round: optimization $(result["termination_status"]), indicator threshold $threshold, shed target $target")
         verified = true
         shed_handed_back = false
         worst_indicator = 0.0
@@ -574,13 +582,13 @@ function solve_voltage_secure_opf(network_data, model_type, optimizer, target_li
             island_indicator, _ = find_worst_indicator(island)
             island_voltage["worst_indicator"] = island_indicator
             worst_indicator = max(worst_indicator, island_indicator)
-            island_indicator <= INDICATOR_THRESHOLD && continue
+            island_indicator <= threshold && continue
             verified = false
             can_shed || continue
 
             # 4. size a shed at the worst buses
             activity(step, "sizing a shed in the island at bus $(island_voltage["bus"])")
-            shed = size_island_shed!(island)
+            shed = size_island_shed!(island, threshold, target)
             island_shed = calc_island_shed(island, shed)
             print_island_shed(island_shed, base_mva)
             island_voltage["shed"] = island_shed
@@ -593,7 +601,8 @@ function solve_voltage_secure_opf(network_data, model_type, optimizer, target_li
         push!(details, Dict{String,Any}(
             "round" => round,
             "termination_status" => string(result["termination_status"]),
-            "indicator_threshold" => INDICATOR_THRESHOLD,
+            "indicator_threshold" => threshold,
+            "indicator_target" => target,
             "islands" => round_islands,
         ))
         result["voltage_security"] = Dict("verified" => verified, "rounds" => round, "worst_indicator" => worst_indicator, "details" => details)

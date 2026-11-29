@@ -207,7 +207,10 @@ def find_shed_table(voltage_round, target=None):
 
 def describe_round(voltage_round):
     """A round's title line, as the console prints it."""
-    return f"optimization {voltage_round['termination_status']}, indicator threshold {voltage_round['indicator_threshold']}"
+    text = f"optimization {voltage_round['termination_status']}, indicator threshold {voltage_round['indicator_threshold']}"
+    if voltage_round.get("indicator_target") is not None:      # kept before 2026-11-28 without it
+        text += f", shed target {voltage_round['indicator_target']}"
+    return text
 
 
 # ==================== The dialog ====================

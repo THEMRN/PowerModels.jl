@@ -19,6 +19,8 @@ FLOW_MODELS = ["squared", "abs_sum", "combined"]
 SIMULATORS = ["andes", "psse"]
 BOUNDARY_KINDS = ["zone", "area", "bus_pairs"]
 GROUP_KINDS = ["zone", "area"]                  # kinds a group of buses may be
+NOMINAL_FREQUENCY = 60.0                        # Hz, frequency.jl's NOMINAL_FREQUENCY: the lowest nadir stays below it
+REQUIREMENT_KEYS = ["max_rocof", "max_qss_deviation", "min_nadir_frequency", "indicator_threshold", "indicator_target"]
 FORBIDDEN_TAG_CHARACTERS = '\\/:*?"<>|'         # not allowed in a Windows folder name
 
 DEFAULT_SETTINGS = {
@@ -32,6 +34,12 @@ DEFAULT_SETTINGS = {
     "penalties": {"uniform": None, "rows": [], "others": None},     # multiples of lambda; rows apply in order
     "frequency_security": False,
     "voltage_security": False,
+    # security requirements, optional (missing means these); the defaults of frequency.jl and voltage.jl
+    "max_rocof": 0.5,                           # Hz/s, largest initial rate of change of frequency (MAX_ROCOF)
+    "max_qss_deviation": 0.3,                   # Hz, largest deviation of the settling frequency (MAX_QSS_DEVIATION)
+    "min_nadir_frequency": 59.5,                # Hz, lowest nadir, the first UFLS stage (MIN_NADIR_FREQUENCY)
+    "indicator_threshold": 0.4,                 # a bus above it is critical (INDICATOR_THRESHOLD)
+    "indicator_target": 0.35,                   # a shed brings the worst bus here, below the threshold (INDICATOR_TARGET)
     "run_dynamic_sim": True,
     "simulator": "andes",
     "open_report": True,                        # the ANDES script opens its report in the browser when done
@@ -125,8 +133,9 @@ def build_settings(form):
     opf_model, flow_model, lambda, boundary_kind, boundary_name, bus_pairs_text, uniform (bool),
     uniform_value, penalty_rows ([{kind: "zone" | "area" | "bus", name, except, times_lambda}], in
     the form's order, which is the order they apply in), others,
-    frequency_security, voltage_security, run_dynamic_sim, simulator, open_report, html_report, output_tag, and
-    modifications (as in the settings: the advanced dialog keeps them in that shape).
+    frequency_security, voltage_security, the requirements (REQUIREMENT_KEYS), run_dynamic_sim,
+    simulator, open_report, html_report, output_tag, and modifications (as in the settings: the
+    advanced dialog keeps them in that shape).
 
     With uniform shedding the penalty rows and `others` are left out, because the run ignores them.
     """
@@ -176,6 +185,11 @@ def build_settings(form):
         "penalties": penalties,
         "frequency_security": bool(form["frequency_security"]),
         "voltage_security": bool(form["voltage_security"]),
+        "max_rocof": clean_number(form["max_rocof"]),
+        "max_qss_deviation": clean_number(form["max_qss_deviation"]),
+        "min_nadir_frequency": clean_number(form["min_nadir_frequency"]),
+        "indicator_threshold": clean_number(form["indicator_threshold"]),
+        "indicator_target": clean_number(form["indicator_target"]),
         "run_dynamic_sim": bool(form["run_dynamic_sim"]),
         "simulator": form["simulator"],
         "open_report": bool(form["open_report"]),
@@ -201,7 +215,7 @@ def form_values(settings):
             "times_lambda": row["times_lambda"],
         })
 
-    return {
+    values = {
         "case": settings["case"],
         "objective": settings["objective"],
         "opf_model": settings["opf_model"],
@@ -223,6 +237,9 @@ def form_values(settings):
         "output_tag": settings.get("output_tag", ""),
         "modifications": clean_modifications(settings.get("modifications")),
     }
+    for key in REQUIREMENT_KEYS:
+        values[key] = settings.get(key, DEFAULT_SETTINGS[key])     # settings from before the requirements, at the defaults
+    return values
 
 
 # ==================== Validation ====================
@@ -263,6 +280,7 @@ def validate(settings):
         problems.append("voltage security needs the AC model")
     if not isinstance(settings.get("html_report", False), bool):
         problems.append("html_report must be true or false")
+    problems.extend(find_requirement_problems(settings))
 
     # boundary
     boundary = settings.get("boundary", {})
@@ -319,6 +337,33 @@ def validate(settings):
         problems.append("the output tag must be text")
     elif any(character in FORBIDDEN_TAG_CHARACTERS for character in output_tag):
         problems.append(f"the output tag cannot contain any of {FORBIDDEN_TAG_CHARACTERS}")
+    return problems
+
+
+def find_requirement_problems(settings):
+    """
+    Readable problems with the security requirements, each checked only while its security is
+    on (the form hides it otherwise); a requirement missing from the settings is at its default.
+    """
+    problems = []
+
+    def find(key):
+        return settings.get(key, DEFAULT_SETTINGS[key])
+
+    if settings.get("frequency_security"):
+        if not is_number(find("max_rocof")) or find("max_rocof") <= 0:
+            problems.append("the largest RoCoF must be a positive number")
+        if not is_number(find("max_qss_deviation")) or find("max_qss_deviation") <= 0:
+            problems.append("the largest settling deviation must be a positive number")
+        if not is_number(find("min_nadir_frequency")) or not 0 < find("min_nadir_frequency") < NOMINAL_FREQUENCY:
+            problems.append(f"the lowest nadir must be a frequency below {NOMINAL_FREQUENCY:g} Hz")
+    if settings.get("voltage_security"):
+        threshold = find("indicator_threshold")
+        target = find("indicator_target")
+        if not is_number(threshold) or not 0 < threshold < 1:
+            problems.append("the indicator threshold must be between 0 and 1")
+        elif not is_number(target) or not 0 < target < threshold:
+            problems.append("the shed target must be above 0 and below the indicator threshold")
     return problems
 
 

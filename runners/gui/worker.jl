@@ -239,6 +239,26 @@ function find_settings_problems(settings)
         push!(problems, "voltage security needs the AC model")
     end
 
+    # security requirements: optional (missing means the defaults of frequency.jl and voltage.jl), checked when used
+    if settings["frequency_security"] == true
+        rocof = find_requirement(settings, "max_rocof", PowerModels.MAX_ROCOF, true)
+        is_number(rocof) && rocof > 0 || push!(problems, "max_rocof must be a positive number")
+        qss_deviation = find_requirement(settings, "max_qss_deviation", PowerModels.MAX_QSS_DEVIATION, true)
+        is_number(qss_deviation) && qss_deviation > 0 || push!(problems, "max_qss_deviation must be a positive number")
+        f0 = PowerModels.NOMINAL_FREQUENCY
+        nadir = find_requirement(settings, "min_nadir_frequency", PowerModels.MIN_NADIR_FREQUENCY, true)
+        is_number(nadir) && 0 < nadir < f0 || push!(problems, "min_nadir_frequency must be a frequency below $f0 Hz")
+    end
+    if settings["voltage_security"] == true
+        threshold = find_requirement(settings, "indicator_threshold", PowerModels.INDICATOR_THRESHOLD, true)
+        target = find_requirement(settings, "indicator_target", PowerModels.INDICATOR_TARGET, true)
+        if !(is_number(threshold) && 0 < threshold < 1)
+            push!(problems, "indicator_threshold must be between 0 and 1")
+        elseif !(is_number(target) && 0 < target < threshold)
+            push!(problems, "indicator_target must be above 0 and below indicator_threshold")
+        end
+    end
+
     boundary = settings["boundary"]
     boundary_kind = get(boundary, "kind", "")
     if !(boundary_kind in BOUNDARY_KINDS)
@@ -263,6 +283,17 @@ function find_settings_problems(settings)
         entries isa AbstractVector || push!(problems, "network modification \"$key\" must be a list")
     end
     return problems
+end
+
+"""
+A security requirement of the settings (`key`, such as "max_rocof"): its value, or `default`,
+the setting of frequency.jl or voltage.jl, when the settings have none (they are optional) or
+when its security is off (`is_used` false), so a value the run does not use never reaches it.
+"""
+function find_requirement(settings, key, default, is_used::Bool)
+    is_used || return default
+    value = get(settings, key, nothing)
+    return value === nothing ? default : value
 end
 
 "The settings' network modifications (modification => its entries); empty when there are none."
@@ -562,6 +593,8 @@ function run_from_settings(settings; progress=stage -> nothing, activity=nothing
             output_path=output_path, started=run_started, solve_seconds=solve_seconds))
     end
 
+    frequency_security = settings["frequency_security"] == true
+    voltage_security = settings["voltage_security"] == true
     result = run_islanding(
         network_data;
         case_name=case_name,
@@ -579,8 +612,13 @@ function run_from_settings(settings; progress=stage -> nothing, activity=nothing
         target_area=target.area,
         selected_buses=target.buses,
         output_tag=output_tag,
-        frequency_security=settings["frequency_security"] == true,
-        voltage_security=settings["voltage_security"] == true,
+        frequency_security=frequency_security,
+        voltage_security=voltage_security,
+        max_rocof=find_requirement(settings, "max_rocof", PowerModels.MAX_ROCOF, frequency_security),
+        max_qss_deviation=find_requirement(settings, "max_qss_deviation", PowerModels.MAX_QSS_DEVIATION, frequency_security),
+        min_nadir_frequency=find_requirement(settings, "min_nadir_frequency", PowerModels.MIN_NADIR_FREQUENCY, frequency_security),
+        indicator_threshold=find_requirement(settings, "indicator_threshold", PowerModels.INDICATOR_THRESHOLD, voltage_security),
+        indicator_target=find_requirement(settings, "indicator_target", PowerModels.INDICATOR_TARGET, voltage_security),
         simulator=settings["simulator"],
         open_report=get(settings, "open_report", true),     # optional: settings from before the box open the report
         html_report=get(settings, "html_report", false),    # optional: the GUI writes no HTML report unless asked
@@ -883,11 +921,11 @@ The frequency extreme the SFR model of the frequency limits (frequency.jl) predi
 island loses its scheduled import (pu): an island that imports loses power and its frequency
 falls to a `nadir`; one that exports gains power and its frequency rises to a `peak` (the model is
 symmetric). `hz` is that frequency and `limit_hz` the one the nadir limit keeps it from passing
-(the first UFLS stage, or as far above f0 for a peak).
+(the run's lowest nadir, or as far above f0 for a peak).
 """
 function calc_predicted_frequency(island, scheduled_import::Real)
     f0 = PowerModels.NOMINAL_FREQUENCY
-    floor_hz = PowerModels.MIN_NADIR_FREQUENCY
+    floor_hz = island["requirements"]["nadir"]
     if scheduled_import >= 0
         return (extreme="nadir", hz=PowerModels.simulate_frequency_nadir(island, scheduled_import), limit_hz=floor_hz)
     end
@@ -914,7 +952,8 @@ function find_simulated_frequency(island_buses, extreme::AbstractString, bus_ext
 end
 
 """
-Each island's frequency response (H in s, K and D in pu on the system base), its import limits
+Each island's frequency response (H in s, K and D in pu on the system base), the requirements
+the limits come from (RoCoF in Hz/s, QSS deviation and nadir in Hz), its import limits
 (MW) with the binding one, its solved scheduled import (MW, positive into the island), and the
 frequency extreme after the lines open: predicted (`calc_predicted_frequency`) and, when the
 simulation's `bus_extremes` are given, simulated (`find_simulated_frequency`), in Hz.
@@ -940,6 +979,7 @@ function calc_frequency_summary(network_data, result, bus_extremes=nothing)
             "H" => round_value(island["inertia"], PU_DIGITS),
             "K" => round_value(island["governor_gain"], PU_DIGITS),
             "D" => round_value(island["damping"], PU_DIGITS),
+            "requirements" => island["requirements"],
             "limits_mw" => limits_mw,
             "binding" => argmin(limits),
             "scheduled_import_mw" => to_mw(scheduled_import, base_mva),
@@ -1045,6 +1085,7 @@ function calc_voltage_summary(voltage_security, base_mva::Real)
             "round" => round_detail["round"],
             "termination_status" => round_detail["termination_status"],
             "indicator_threshold" => round_detail["indicator_threshold"],
+            "indicator_target" => round_detail["indicator_target"],
             "islands" => islands,
         ))
     end

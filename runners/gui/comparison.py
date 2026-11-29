@@ -36,7 +36,7 @@ from components.results_view import (
 )
 from julia_worker import call_listeners
 from network_view import GROUP_COLORS
-from settings import format_bus_pairs, upgrade_settings
+from settings import DEFAULT_SETTINGS, format_bus_pairs, upgrade_settings
 
 # ==================== Settings ====================
 NO_VALUE = "–"
@@ -157,11 +157,37 @@ def find_setting_facts(record):
         ("Boundary", boundary_text),
         ("Penalties", results_index.describe_penalties({"gui_settings": run_settings})),
         ("Network modifications", "; ".join(modifications) if modifications else "none"),
-        ("Frequency security", "on" if run_settings["frequency_security"] else "off"),
-        ("Voltage security", "on" if run_settings["voltage_security"] else "off"),
+        ("Frequency security", describe_frequency_security(run_settings)),
+        ("Voltage security", describe_voltage_security(run_settings)),
         ("Simulation", results_index.describe_simulator(run_settings["simulator"], run_settings["run_dynamic_sim"])),
         ("Output tag", run_settings.get("output_tag") or NO_VALUE),
     ]
+
+
+def find_requirement(run_settings, key):
+    """A security requirement of the settings as text; settings from before the requirements are at the defaults."""
+    return f"{run_settings.get(key, DEFAULT_SETTINGS[key]):g}"
+
+
+def describe_frequency_security(run_settings):
+    """ "off", or "on" with its requirements: "on: RoCoF 0.5 Hz/s, settling 0.3 Hz, nadir 59.5 Hz"."""
+    if not run_settings["frequency_security"]:
+        return "off"
+    return (
+        f"on: RoCoF {find_requirement(run_settings, 'max_rocof')} Hz/s, "
+        f"settling {find_requirement(run_settings, 'max_qss_deviation')} Hz, "
+        f"nadir {find_requirement(run_settings, 'min_nadir_frequency')} Hz"
+    )
+
+
+def describe_voltage_security(run_settings):
+    """ "off", or "on" with its threshold and shed target: "on: threshold 0.4, shed target 0.35"."""
+    if not run_settings["voltage_security"]:
+        return "off"
+    return (
+        f"on: threshold {find_requirement(run_settings, 'indicator_threshold')}, "
+        f"shed target {find_requirement(run_settings, 'indicator_target')}"
+    )
 
 
 def find_setting_rows(records):

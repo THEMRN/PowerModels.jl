@@ -22,7 +22,7 @@ import re
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
 
-from settings import GROUP_KINDS, OBJECTIVES, default_settings, describe_penalty_row, upgrade_settings
+from settings import GROUP_KINDS, OBJECTIVES, REQUIREMENT_KEYS, default_settings, describe_penalty_row, upgrade_settings
 
 # ==================== Settings ====================
 RESULTS_DIR = Path("results") / "psse"           # relative to the repo root
@@ -472,6 +472,8 @@ def build_settings_from_record(record, case, load_buses):
         "output_tag": record.get("output_tag") or "",
         "modifications": {},
     })
+    for key in REQUIREMENT_KEYS:
+        run_settings[key] = record.get(key, run_settings[key])     # recorded since 2026-11-28, the defaults before
 
     boundary = {"kind": "bus_pairs", "name": "", "bus_pairs": find_bus_pairs(record.get("target_lines") or [])}
     for kind in GROUP_KINDS:
