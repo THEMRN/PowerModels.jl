@@ -25,7 +25,7 @@ include(joinpath(@__DIR__, "network_layout.jl"))    # calc_network_layout, for t
 
 # ==================== Settings ====================
 const RUNNERS_DIR = normpath(joinpath(@__DIR__, ".."))
-const RUNNER_FILES = ["calc_line_flow.jl", "excel_generator.jl", "utils.jl", "islanding_core.jl"]   # same as islanding.jl
+const RUNNER_FILES = ["excel_generator.jl", "utils.jl", "islanding_core.jl"]   # same as islanding.jl (excel_generator.jl includes calc_line_flow.jl)
 const CASES_DIR = "cases/psse"                    # list_cases looks here, relative to the repo root
 const OBJECTIVES = ["opf", "flow", "flow_shed", "opf_shed"]
 const OPF_MODELS = ["AC", "DC"]

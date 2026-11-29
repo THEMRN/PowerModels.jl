@@ -4,8 +4,7 @@ using JuMP
 using JSON3
 using XLSX
 using LinearAlgebra  # matrix solves/inverses for Jacobian sensitivities
-include("calc_line_flow.jl")
-include("excel_generator.jl")
+include("excel_generator.jl")    # includes calc_line_flow.jl
 include("utils.jl")
 include("islanding_core.jl")
 
