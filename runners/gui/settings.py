@@ -1,5 +1,5 @@
 """
-Run settings of the GUI, schema 2 (runners/gui/gui_plan.md, "Settings schema"): the defaults,
+Run settings of the GUI, schema 3 (runners/gui/gui_plan.md, "Settings schema"): the defaults,
 the conversion of older settings (`upgrade_settings`), the conversion between the form's values
 and the settings in both directions, validation, and JSON files. Pure functions, no GUI. The
 entries of the network modifications are described and checked by the tabs of the advanced
@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 # ==================== Settings ====================
-SCHEMA = 2                                      # schema 1 kept penalty groups and bus penalties apart (upgrade_settings)
+SCHEMA = 3                                      # schema 2 had the penalties in multiples of λ, schema 1 also kept groups and buses apart (upgrade_settings)
 OBJECTIVES = ["opf", "flow", "flow_shed", "opf_shed"]
 OPF_MODELS = ["AC", "DC"]
 FLOW_MODELS = ["squared", "abs_sum", "combined"]
@@ -22,6 +22,8 @@ GROUP_KINDS = ["zone", "area"]                  # kinds a group of buses may be
 NOMINAL_FREQUENCY = 60.0                        # Hz, frequency.jl's NOMINAL_FREQUENCY: the lowest nadir stays below it
 REQUIREMENT_KEYS = ["max_rocof", "max_qss_deviation", "min_nadir_frequency", "indicator_threshold", "indicator_target"]
 FORBIDDEN_TAG_CHARACTERS = '\\/:*?"<>|'         # not allowed in a Windows folder name
+DEFAULT_PENALTY = 20                            # × β, islanding.jl's default_penalty: all other loads, and every load with uniform shedding
+LEGACY_DEFAULT_PENALTY = 1e4                    # absolute: before schema 3, the penalty of the loads no row reached (others empty)
 
 DEFAULT_SETTINGS = {
     "schema": SCHEMA,
@@ -30,8 +32,9 @@ DEFAULT_SETTINGS = {
     "opf_model": "AC",
     "flow_model": "squared",
     "lambda": 500,                              # weight of the boundary flow penalty
+    "beta": 500,                                # unit of the load shedding penalties
     "boundary": {"kind": "zone", "name": "", "bus_pairs": []},
-    "penalties": {"uniform": None, "rows": [], "others": None},     # multiples of lambda; rows apply in order
+    "penalties": {"uniform": None, "rows": [], "others": DEFAULT_PENALTY},     # multiples of β; rows apply in order
     "frequency_security": False,
     "voltage_security": False,
     # security requirements, optional (missing means these); the defaults of frequency.jl and voltage.jl
@@ -56,21 +59,32 @@ def default_settings():
 
 def upgrade_settings(settings):
     """
-    A copy of settings in the current schema. Schema 1 kept the penalties of zones or areas
-    (`groups`) and of buses (`buses`) apart, a bus over its group; schema 2 keeps one list of
-    rows where a later row counts over an earlier one. The groups first and then the buses give
-    the same penalty to every load.
+    A copy of settings in the current schema, for the same run. Schema 1 kept the penalties of
+    zones or areas (`groups`) and of buses (`buses`) apart, a bus over its group; schema 2 keeps
+    one list of rows where a later row counts over an earlier one. The groups first and then the
+    buses give the same penalty to every load. Up to schema 2 the penalties were multiples of λ,
+    which is β in schema 3, and all other loads could be left empty for LEGACY_DEFAULT_PENALTY.
     """
     settings = copy.deepcopy(settings)
-    if settings.get("schema", 1) != 1:
+    schema = settings.get("schema", 1)
+    if schema == SCHEMA:
         return settings
     penalties = settings.get("penalties") or {}
     rows = []
-    for group in penalties.get("groups", []):
-        rows.append({"kind": group.get("kind"), "name": group.get("name"), "except": False, "times_lambda": group.get("times_lambda")})
-    for bus, times_lambda in penalties.get("buses", {}).items():
-        rows.append({"kind": "bus", "name": int(bus) if str(bus).isdigit() else bus, "except": False, "times_lambda": times_lambda})
-    settings["penalties"] = {"uniform": penalties.get("uniform"), "rows": rows, "others": penalties.get("others")}
+    if schema == 1:
+        for group in penalties.get("groups", []):
+            rows.append({"kind": group.get("kind"), "name": group.get("name"), "except": False, "times_beta": group.get("times_lambda")})
+        for bus, times_lambda in penalties.get("buses", {}).items():
+            rows.append({"kind": "bus", "name": int(bus) if str(bus).isdigit() else bus, "except": False, "times_beta": times_lambda})
+    else:
+        for row in penalties.get("rows", []):
+            rows.append({"kind": row.get("kind"), "name": row.get("name"), "except": bool(row.get("except")), "times_beta": row.get("times_lambda")})
+    others = penalties.get("others")
+    lam = settings.get("lambda")
+    if others is None and penalties.get("uniform") is None and is_number(lam) and lam > 0:
+        others = clean_number(round(LEGACY_DEFAULT_PENALTY / lam, 10))
+    settings["beta"] = lam
+    settings["penalties"] = {"uniform": penalties.get("uniform"), "rows": rows, "others": others}
     settings["schema"] = SCHEMA
     return settings
 
@@ -128,10 +142,10 @@ def format_value(value):
 
 def build_settings(form):
     """
-    The settings (schema 2) for the form's values, with the problems found while reading them
+    The settings (schema 3) for the form's values, with the problems found while reading them
     (malformed bus pairs, penalty rows left half filled). `form` holds: case, objective,
-    opf_model, flow_model, lambda, boundary_kind, boundary_name, bus_pairs_text, uniform (bool),
-    uniform_value, penalty_rows ([{kind: "zone" | "area" | "bus", name, except, times_lambda}], in
+    opf_model, flow_model, lambda, beta, boundary_kind, boundary_name, bus_pairs_text, uniform (bool),
+    uniform_value, penalty_rows ([{kind: "zone" | "area" | "bus", name, except, times_beta}], in
     the form's order, which is the order they apply in), others,
     frequency_security, voltage_security, the requirements (REQUIREMENT_KEYS), run_dynamic_sim,
     simulator, open_report, html_report, output_tag, and modifications (as in the settings: the
@@ -161,8 +175,8 @@ def build_settings(form):
     else:
         for number, row in enumerate(form["penalty_rows"], start=1):
             name = row.get("name")
-            times_lambda = clean_number(row.get("times_lambda"))
-            if name in (None, "") or times_lambda is None:
+            times_beta = clean_number(row.get("times_beta"))
+            if name in (None, "") or times_beta is None:
                 problems.append(f"penalty row {number} needs a {row['kind']} and a value")
                 continue
             is_bus = row["kind"] == "bus"
@@ -170,9 +184,11 @@ def build_settings(form):
                 "kind": row["kind"],
                 "name": int(name) if is_bus else str(name),
                 "except": bool(row.get("except")) and not is_bus,
-                "times_lambda": times_lambda,
+                "times_beta": times_beta,
             })
         penalties["others"] = clean_number(form["others"])
+        if penalties["others"] is None:
+            problems.append("all other loads need a penalty value")
 
     settings = {
         "schema": SCHEMA,
@@ -181,6 +197,7 @@ def build_settings(form):
         "opf_model": form["opf_model"],
         "flow_model": form["flow_model"],
         "lambda": clean_number(form["lambda"]),
+        "beta": clean_number(form["beta"]),
         "boundary": boundary,
         "penalties": penalties,
         "frequency_security": bool(form["frequency_security"]),
@@ -201,7 +218,11 @@ def build_settings(form):
 
 
 def form_values(settings):
-    """The form's values for settings (of any schema, upgraded first): the inverse of build_settings."""
+    """
+    The form's values for settings (of any schema, upgraded first): the inverse of build_settings.
+    A penalty the settings leave empty (the uniform one while it is off, all other loads with
+    uniform shedding) shows DEFAULT_PENALTY.
+    """
     settings = upgrade_settings(settings)
     boundary = settings["boundary"]
     penalties = settings["penalties"]
@@ -212,7 +233,7 @@ def form_values(settings):
             "kind": row["kind"],
             "name": int(row["name"]) if is_bus else row["name"],
             "except": bool(row.get("except")) and not is_bus,
-            "times_lambda": row["times_lambda"],
+            "times_beta": row["times_beta"],
         })
 
     values = {
@@ -221,13 +242,14 @@ def form_values(settings):
         "opf_model": settings["opf_model"],
         "flow_model": settings["flow_model"],
         "lambda": settings["lambda"],
+        "beta": settings["beta"],
         "boundary_kind": boundary["kind"],
         "boundary_name": boundary.get("name", ""),
         "bus_pairs_text": format_bus_pairs(boundary.get("bus_pairs", [])),
         "uniform": penalties.get("uniform") is not None,
-        "uniform_value": penalties.get("uniform"),
+        "uniform_value": find_penalty(penalties, "uniform"),
         "penalty_rows": penalty_rows,
-        "others": penalties.get("others"),
+        "others": find_penalty(penalties, "others"),
         "frequency_security": settings["frequency_security"],
         "voltage_security": settings["voltage_security"],
         "run_dynamic_sim": settings["run_dynamic_sim"],
@@ -240,6 +262,12 @@ def form_values(settings):
     for key in REQUIREMENT_KEYS:
         values[key] = settings.get(key, DEFAULT_SETTINGS[key])     # settings from before the requirements, at the defaults
     return values
+
+
+def find_penalty(penalties, key):
+    """The uniform penalty or that of all other loads ("uniform", "others"), × β; DEFAULT_PENALTY when the settings leave it empty."""
+    value = penalties.get(key)
+    return DEFAULT_PENALTY if value is None else value
 
 
 # ==================== Validation ====================
@@ -257,7 +285,7 @@ def describe_missing_target(kind):
 
 def validate(settings):
     """
-    Readable problems with settings (schema 2); empty when they can be sent to the worker.
+    Readable problems with settings (schema 3); empty when they can be sent to the worker.
     Of the network modifications only the shape is checked here: their entries belong to the tabs
     of the advanced dialog, which check them against the case (`find_problems` in advanced/).
     """
@@ -276,6 +304,8 @@ def validate(settings):
         problems.append(f"the simulator must be one of {', '.join(SIMULATORS)}")
     if not is_number(settings.get("lambda")) or settings["lambda"] <= 0:
         problems.append("λ must be a positive number")
+    if not is_number(settings.get("beta")) or settings["beta"] <= 0:
+        problems.append("β must be a positive number")
     if settings.get("voltage_security") and settings.get("opf_model") != "AC":
         problems.append("voltage security needs the AC model")
     if not isinstance(settings.get("html_report", False), bool):
@@ -293,14 +323,14 @@ def validate(settings):
     elif not str(boundary.get("name", "")).strip():
         problems.append(describe_missing_target(boundary_kind))
 
-    # load shedding penalties (multiples of lambda): rows in order, a later row over an earlier one
+    # load shedding penalties (multiples of β): rows in order, a later row over an earlier one
     # where they reach the same load; two rows for the same zone, area or bus are allowed
     penalties = settings.get("penalties", {})
     uniform = penalties.get("uniform")
     if uniform is not None and (not is_number(uniform) or uniform < 0):
         problems.append("the uniform penalty must be zero or more")
     others = penalties.get("others")
-    if others is not None and (not is_number(others) or others < 0):
+    if uniform is None and (not is_number(others) or others < 0):
         problems.append("the penalty of all other loads must be zero or more")
     group_kinds = set()
     for row in penalties.get("rows", []):
@@ -321,7 +351,7 @@ def validate(settings):
         else:
             problems.append("a penalty row is for a zone, an area or a bus")
             continue
-        if not is_number(row.get("times_lambda")) or row["times_lambda"] < 0:
+        if not is_number(row.get("times_beta")) or row["times_beta"] < 0:
             problems.append(f"the penalty of {describe_penalty_row(row)} must be zero or more")
     if len(group_kinds) > 1:
         problems.append("penalty rows must name zones only or areas only")

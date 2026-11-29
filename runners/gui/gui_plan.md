@@ -269,25 +269,26 @@ Runs without `activity` (`islanding.jl`, `batch_islanding.jl`) set no callback a
 
 ### Settings schema v1
 
-Version 2 since 2026-11-21 (the heading keeps its name, as the phases refer to it). The GUI sends this to the worker, and `run_islanding` stores it verbatim as `gui_settings` in the per-run settings file:
+Version 3 since 2026-11-29 (the heading keeps its name, as the phases refer to it). The GUI sends this to the worker, and `run_islanding` stores it verbatim as `gui_settings` in the per-run settings file:
 
 ```json
 {
-  "schema": 2,
+  "schema": 3,
   "case": "cases/psse/ACTIVSg500",
   "objective": "flow_shed",
   "opf_model": "AC",
   "flow_model": "squared",
   "lambda": 500,
+  "beta": 500,
   "boundary": {"kind": "zone", "name": "SPARTANB", "bus_pairs": []},
   "penalties": {
     "uniform": null,
     "rows": [
-      {"kind": "zone", "name": "SPARTANB", "except": false, "times_lambda": 2.5},
-      {"kind": "zone", "name": "SPARTANB", "except": true, "times_lambda": 1.6},
-      {"kind": "bus", "name": 205, "except": false, "times_lambda": 5.8}
+      {"kind": "zone", "name": "SPARTANB", "except": false, "times_beta": 2.5},
+      {"kind": "zone", "name": "SPARTANB", "except": true, "times_beta": 1.6},
+      {"kind": "bus", "name": 205, "except": false, "times_beta": 5.8}
     ],
-    "others": null
+    "others": 20
   },
   "frequency_security": false,
   "voltage_security": false,
@@ -310,8 +311,10 @@ Version 2 since 2026-11-21 (the heading keeps its name, as the phases refer to i
 | `objective` | `opf`, `flow`, `flow_shed`, `opf_shed` |
 | `opf_model` | `AC`, `DC`; voltage security needs `AC` |
 | `flow_model` | `squared`, `abs_sum`, `combined` |
+| `lambda` | the weight of the boundary flow penalty, positive |
+| `beta` | the unit of the load shedding penalties, positive; the form starts it at 500, as λ |
 | `boundary.kind` | `zone` or `area`: the lines are that group's boundary lines and its buses orient the flows. `bus_pairs`: the lines come from `find_branches_by_bus_pairs` and nothing is oriented |
-| `penalties` | All values are multiples of λ. `uniform` (if not null) applies to every load and ignores the rest. Otherwise the `rows` apply in their order, a later row over an earlier one where they reach the same bus, and `others` goes to the loads no row reaches; `others: null` keeps today's default of 1e4 absolute for them (`add_load_shedding_penalty!`). A row is a `zone` or an `area` (of the study's kind only) or a `bus` (`name` its number); `except: true` on a zone or area row means every bus outside it. Two rows for the same place are allowed: the lower one counts |
+| `penalties` | All values are multiples of β. `uniform` (if not null) applies to every load and ignores the rest. Otherwise the `rows` apply in their order, a later row over an earlier one where they reach the same bus, and `others` (required then) goes to the loads no row reaches: it is the `default_penalty` of `add_load_shedding_penalty!`. The form shows 20 in both `uniform` and `others` until they are changed, `default_penalty = 20 * beta` of `islanding.jl` (`DEFAULT_PENALTY` in `settings.py`). A row is a `zone` or an `area` (of the study's kind only) or a `bus` (`name` its number); `except: true` on a zone or area row means every bus outside it. Two rows for the same place are allowed: the lower one counts |
 | `max_rocof`, `max_qss_deviation`, `min_nadir_frequency` | since 2026-11-28, optional (missing means the defaults of `frequency.jl`, 0.5 Hz/s, 0.3 Hz and 59.5 Hz): the requirements the frequency limits come from, the largest initial RoCoF (Hz/s), the largest deviation of the settling frequency (Hz) and the lowest nadir (Hz, below 60). Used and checked only with `frequency_security`; the form shows them under its box while it is ticked |
 | `indicator_threshold`, `indicator_target` | since 2026-11-28, optional (missing means the defaults of `voltage.jl`, 0.4 and 0.35): a bus above the threshold is critical, and a shed is sized to bring the worst bus to the target, which must be below the threshold (a target at or above it would size the shed the wrong way). Used and checked only with `voltage_security` |
 | `open_report` | since 2026-11-21, optional (missing means `true`): `false` makes `run_islanding` pass `--no-open` to the simulation script, so the ANDES report is written but not opened in the browser. The PSS®E script ignores it and always opens its report, so the form greys the box for PSS®E |
@@ -343,9 +346,9 @@ Version 2 since 2026-11-21 (the heading keeps its name, as the phases refer to i
 
 The loads come after the scaling, so a load's own pd and qd are final. A kind the worker does not know, a missing factor and a load that is not in the case fail the run in the stage `prepare`, with a message. A scaling that meets no load and a group without generators only print a note.
 
-The worker turns penalties into the absolute per-bus dictionary that `add_load_shedding_penalty!` expects (bus string to `times_lambda * lambda`), exactly as `runners/islanding.jl` does by hand today: `others` on every load first, then each row on its buses in order (`calc_shed_penalties`). An "all but" row reaches every bus outside its zone or area, as the loop of `islanding.jl` over the buses outside the target does, and a name the case does not have fails the run, so such a row never reaches every load by mistake.
+The worker turns penalties into the absolute per-bus dictionary that `add_load_shedding_penalty!` expects (bus string to `times_beta * beta`), exactly as `runners/islanding.jl` does by hand: each row on its buses in order (`calc_shed_penalties`), and `others * beta` as the `default_penalty` of the loads no row reaches (the uniform penalty with uniform shedding). An "all but" row reaches every bus outside its zone or area, as the loop of `islanding.jl` over the buses outside the target does, and a name the case does not have fails the run, so such a row never reaches every load by mistake. `run_islanding` records `beta` and `default_penalty` beside the penalties, and `run_info.json` gives the penalties as multiples of β.
 
-**Schema 1** (until 2026-11-21) had `"groups": [{kind, name, times_lambda}]` and `"buses": {"205": 5.8}` instead of `rows`, with buses over groups whatever their order. It is still read everywhere: by the worker (`find_penalty_rows`), and on the Python side by `settings.upgrade_settings`, which `form_values`, `load_settings`, the presets and History use. Its groups become rows first and its buses after, which gives every load the same penalty as before. Settings written now are schema 2.
+**Schema 2** (2026-11-21 to 2026-11-29) had the penalties in multiples of λ (`times_lambda`), no `beta`, and `others: null` for the default of then, 1e4 absolute. **Schema 1** (until 2026-11-21) also had `"groups": [{kind, name, times_lambda}]` and `"buses": {"205": 5.8}` instead of `rows`, with buses over groups whatever their order. Both are still read everywhere and give the same run as before: by the worker (`find_penalty_rows`, `find_beta`, `find_others_penalty`), and on the Python side by `settings.upgrade_settings`, which `form_values`, `load_settings`, the presets and History use. β becomes their λ, `times_lambda` becomes `times_beta`, `others: null` becomes 1e4 / λ (20 at λ = 500), and schema 1's groups become rows first and its buses after, which gives every load the same penalty as before. A script's record from before 2026-11-29 has no `beta` either: History takes its λ. Settings written now are schema 3.
 
 ### Per-run settings file
 
@@ -2486,3 +2489,19 @@ Test folder added: `savnw_flow_shed_gui_test_colors`.
 - From the form (test instance): the preset "savnw; island on top" loaded without "changed"; a run with 0.25 Hz/s, 0.15 Hz, 59.75 Hz, threshold 0.38 and shed target 0.33 reached the worker with those values (settings file, `limit_hz` 59.75, simulated nadir 59.873 Hz); the Frequency and Voltage tabs showed them; Compare showed both securities with their values beside an older run at the defaults. `check_results_tables.py` passed (511 checks) on the `send_jobs.py` log.
 
 Test folders added: `ACTIVSg500_flow_shed_gui_test_req_default`, `_req_freq`, `savnw_flow_shed_gui_test_req_vdefault`, `_req_volt`, `_req_form`, `_req_unsolved`.
+
+**β, the unit of the shed penalties (2026-11-29), at the user's request:** "we need a new variable, named beta ... [the shedding penalties] should be a number times beta ... move default penalties (1e4 and 1e10) from the utils file to the islanding file and show it in gui as well instead of the placeholder ... use a same number for both ... the default value of beta in islanding.jl is lambda". The user chose one default of 20 × β (1e4 at β = 500, as before) over an absolute 1e4.
+
+*What changed:*
+- **Julia.** `add_load_shedding_penalty!` has no number of its own: `default_penalty` is required and is also the uniform penalty unless one is given. `islanding.jl` has `beta = lambda` and `default_penalty = 20 * beta` (the config mode reads `beta` and `default_penalty`, absolute as its penalties, and its uniform penalty falls back to the default instead of `lambda / 10`), and its penalties and notes are multiples of `beta`. `run_islanding` takes `beta` (default `lambda`) and `default_penalty` and records both; `run_info.json`'s ratios are multiples of β and the ANDES report says ×β. `batch_islanding.jl` sweeps `beta` (default each run's λ, tag `beta<value>`) and takes `default_penalty` (× β, default 20). The 1e4 the scripts in `frequency_tests/` and `helpers/` relied on is passed by them.
+- **Settings schema 3** (see "Settings schema v1"). The worker gives `others * beta` as the default penalty, so the recorded per-bus penalties hold the rows only, as a script's do.
+- **The form.** "Shed weight β" under "Flow weight λ", dimmed where the objective does not read it (λ is now dimmed in `opf_shed`). The penalties are × β, and "All other loads" and the uniform "Every load" show 20 instead of a placeholder; an empty "All other loads" is a problem. The Batch dialog has a list for β, and its hint under λ became "In flow_shed the solution follows λ / β only". The Network page's penalty, History (a β column and in the details), Compare and the penalty texts say β. History's script records get β from their λ before 2026-11-29 and their default penalty as all other loads. The eight starter presets were rewritten in schema 3.
+
+*How it was verified:*
+- `send_jobs.py`: the schema 1 job of ACTIVSg500 SPARTANB at 2.5 and the same in schema 3 with β = 500 both gave 12140.983057017995 and 407.43 MW; savnw area LIGHTCO at 2.5 gave 9097.028165220057 and 25.88 MW; SPARTANB with λ = 500 and β = 1000 gave 14833.597337839989 and 61.88 MW, the shed moving as it should. `run_info.json` said 2.5 inside the zone or area in all four. The settings of `gui_test_form_uniform` (schema 1, uniform 0.2) sent again gave its 2784.680657153267 and 1594.31 MW, and a schema 2 job with SPARTANB at 2.5, all but SPARTANB at 1.6 and `others: null` gave the 9366.082934790202 of 2026-11-21.
+- `batch_islanding.jl`, the three `frequency_tests` files and `helpers/simple_ls_runner.jl` were parsed (`Meta.parseall`), not run.
+- A temporary copy of `islanding.jl` (no simulation, tag `gui_test_beta_script`, deleted after) gave 12140.983057017995 and 407.43 MW, and recorded β 500 and a default penalty of 10000.
+- Offline: the presets, the dev jobs and every one of the 221 GUI and 20 script records in `results/psse` upgrade to settings that pass `validate`.
+- Test instance on 8092: the defaults, uniform, a preset, the Batch dialog with β 500 and 1000 (two runs, tags `beta500` and `beta1000`), Load into Run of an older GUI run (4 × β, others 0.5) and of the script run above (85 bus rows at 2.5, others 20), and the dimming in `opf_shed`.
+
+Test folders added: `ACTIVSg500_flow_shed_gui_test_beta_legacy`, `_beta_500`, `_beta_1000`, `_beta_script`, `_beta_allbut`, `savnw_flow_shed_gui_test_beta_lightco`, `_beta_uniform`.

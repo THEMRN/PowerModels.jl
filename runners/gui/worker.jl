@@ -33,6 +33,8 @@ const FLOW_MODELS = ["squared", "abs_sum", "combined"]
 const SIMULATORS = ["psse", "andes"]
 const BOUNDARY_KINDS = ["zone", "area", "bus_pairs"]
 const GROUP_KINDS = ["zone", "area"]              # kinds a group of buses may be (bus field of the same name)
+const SCHEMAS = (1, 2, 3)                         # settings schemas a run may come in (gui_plan.md, "Settings schema")
+const LEGACY_DEFAULT_PENALTY = 1e4                # absolute: before schema 3, the penalty of the loads no row reached
 const GROUP_RECORDS = Dict(                       # kind => (network data key of its records, name field)
     "zone" => ("zone", "zoname"),
     "area" => ("area interchange", "arname"),
@@ -215,7 +217,7 @@ end
 
 
 # ==================== Settings → run ====================
-"Readable problems with a run's settings (schema 2, or 1); empty when the settings are usable."
+"Readable problems with a run's settings (schema 3, or 2 or 1); empty when the settings are usable."
 function find_settings_problems(settings)
     problems = String[]
     required = ["case", "objective", "opf_model", "flow_model", "lambda", "boundary", "penalties",
@@ -225,13 +227,18 @@ function find_settings_problems(settings)
     end
     isempty(problems) || return problems
 
-    get(settings, "schema", 1) in (1, 2) || push!(problems, "settings schema $(settings["schema"]) is not supported, expected 2 (or 1)")
+    schema = get(settings, "schema", 1)
+    schema in SCHEMAS || return ["settings schema $schema is not supported, expected 3 (or 2 or 1)"]
     isdir(settings["case"]) || push!(problems, "case folder not found: $(settings["case"])")
     settings["objective"] in OBJECTIVES || push!(problems, "objective must be one of $(join(OBJECTIVES, ", "))")
     settings["opf_model"] in OPF_MODELS || push!(problems, "opf_model must be AC or DC")
     settings["flow_model"] in FLOW_MODELS || push!(problems, "flow_model must be one of $(join(FLOW_MODELS, ", "))")
     settings["simulator"] in SIMULATORS || push!(problems, "simulator must be psse or andes")
     settings["lambda"] isa Real && settings["lambda"] > 0 || push!(problems, "lambda must be a positive number")
+    if schema == 3      # before, beta is lambda
+        beta = find_beta(settings)
+        beta isa Real && beta > 0 || push!(problems, "beta must be a positive number")
+    end
     settings["output_tag"] isa AbstractString || push!(problems, "output_tag must be text (empty for none)")
     get(settings, "open_report", true) isa Bool || push!(problems, "open_report must be true or false")
     get(settings, "html_report", false) isa Bool || push!(problems, "html_report must be true or false")
@@ -269,11 +276,14 @@ function find_settings_problems(settings)
         push!(problems, "boundary $boundary_kind needs a name")
     end
 
+    if get(settings["penalties"], "uniform", nothing) === nothing
+        is_number(find_others_penalty(settings)) || push!(problems, "the penalty of all other loads needs a number times beta")
+    end
     for row in find_penalty_rows(settings)
         kind = get(row, "kind", "")
         where = "$(get(row, "except", false) == true ? "all but " : "")$kind $(get(row, "name", "?"))"
         kind == "bus" || kind in GROUP_KINDS || push!(problems, "a penalty row is for a zone, an area or a bus, not \"$kind\"")
-        is_number(get(row, "times_lambda", nothing)) || push!(problems, "the penalty row of $where needs a number times lambda")
+        is_number(get(row, "times_beta", nothing)) || push!(problems, "the penalty row of $where needs a number times beta")
         kind == "bus" && get(row, "except", false) == true && push!(problems, "bus $(get(row, "name", "?")): a penalty row for all but one bus is not possible")
     end
 
@@ -474,20 +484,43 @@ end
 
 """
 The load shedding penalty rows of settings, in the order they apply: `{kind, name, except,
-times_lambda}`, `kind` "zone", "area" or "bus". Schema 1 kept groups and buses apart, a bus over
-its group; its groups come first and its buses after, which gives every load the same penalty.
+times_beta}`, `kind` "zone", "area" or "bus". Before schema 3 the penalties were multiples of
+lambda (`times_lambda`), which is beta there (`find_beta`). Schema 1 kept groups and buses apart, a
+bus over its group; its groups come first and its buses after, which gives every load the same penalty.
 """
 function find_penalty_rows(settings)
     penalties = settings["penalties"]
-    get(settings, "schema", 1) == 1 || return get(penalties, "rows", [])
+    schema = get(settings, "schema", 1)
+    schema == 3 && return get(penalties, "rows", [])
     rows = Dict{String,Any}[]
+    if schema == 2
+        for row in get(penalties, "rows", [])
+            push!(rows, Dict("kind" => get(row, "kind", ""), "name" => get(row, "name", ""), "except" => get(row, "except", false), "times_beta" => get(row, "times_lambda", nothing)))
+        end
+        return rows
+    end
     for group in get(penalties, "groups", [])
-        push!(rows, Dict("kind" => get(group, "kind", ""), "name" => get(group, "name", ""), "except" => false, "times_lambda" => get(group, "times_lambda", nothing)))
+        push!(rows, Dict("kind" => get(group, "kind", ""), "name" => get(group, "name", ""), "except" => false, "times_beta" => get(group, "times_lambda", nothing)))
     end
     for (bus, times_lambda) in get(penalties, "buses", Dict())
-        push!(rows, Dict("kind" => "bus", "name" => bus, "except" => false, "times_lambda" => times_lambda))
+        push!(rows, Dict("kind" => "bus", "name" => bus, "except" => false, "times_beta" => times_lambda))
     end
     return rows
+end
+
+"Unit of the load shedding penalties of settings: `beta`, and before schema 3 lambda, whose multiples they were."
+find_beta(settings) = get(settings, "schema", 1) == 3 ? get(settings, "beta", nothing) : settings["lambda"]
+
+"""
+Penalty of all other loads, those no row reaches, in multiples of beta. Before schema 3 it could
+be empty, which left them at LEGACY_DEFAULT_PENALTY (absolute), that is 1e4 / lambda there.
+"""
+function find_others_penalty(settings)
+    others = get(settings["penalties"], "others", nothing)
+    if others === nothing && get(settings, "schema", 1) < 3 && settings["lambda"] isa Real
+        return LEGACY_DEFAULT_PENALTY / settings["lambda"]
+    end
+    return others
 end
 
 """
@@ -506,20 +539,15 @@ end
 
 """
 Absolute load shedding penalty per bus (bus string => penalty), as add_load_shedding_penalty!
-expects, from penalty rows given in multiples of lambda. `others` goes to every load first, then
-the rows in order, so a later row counts over an earlier one where they reach the same bus, and
-`others` stays only where no row reaches. Loads left out keep that function's default (1e4, absolute).
+expects, from penalty rows given in multiples of beta: the rows in order, so a later row counts
+over an earlier one where they reach the same bus. The loads no row reaches, all other loads, get
+that function's `default_penalty`, as in islanding.jl.
 """
-function calc_shed_penalties(network_data, rows, others, lambda::Real)
+function calc_shed_penalties(network_data, rows, beta::Real)
     bus_penalty = Dict{String,Float64}()
-    if others !== nothing
-        for (_, load) in network_data["load"]
-            bus_penalty[string(load["load_bus"])] = others * lambda
-        end
-    end
     for row in rows
         for bus in find_penalty_row_buses(network_data, row)
-            bus_penalty[bus] = row["times_lambda"] * lambda
+            bus_penalty[bus] = row["times_beta"] * beta
         end
     end
     return bus_penalty
@@ -535,7 +563,7 @@ function calc_output_path(case_name::AbstractString, objective::AbstractString, 
 end
 
 """
-Run one islanding scenario from settings (schema 2, or 1), the way islanding.jl's hardcoded block does.
+Run one islanding scenario from settings (schema 3, or 2 or 1), the way islanding.jl's hardcoded block does.
 `progress` is called with each stage name (gui_plan.md, "Stages") and `activity` with each note
 inside the solve stage (`run_islanding`). Returns what the result summary needs: the solve
 `result`, the network data as the console reports read it (with the embedded
@@ -559,17 +587,24 @@ function run_from_settings(settings; progress=stage -> nothing, activity=nothing
     apply_modifications!(network_data, find_modifications(settings))
     target = find_target(network_data, settings["boundary"])
 
-    # load shedding penalties
+    # load shedding penalties, multiples of beta: the uniform one on every load, or else the rows
+    # and all other loads, the default of add_load_shedding_penalty! for the loads no row reaches
     lambda = settings["lambda"]
-    penalties = settings["penalties"]
-    uniform_value = get(penalties, "uniform", nothing)
+    beta = find_beta(settings)
+    uniform_value = get(settings["penalties"], "uniform", nothing)
     uniform_shedding = uniform_value !== nothing
-    uniform_penalty = uniform_shedding ? uniform_value * lambda : 0.0
-    load_shedding_penalties = calc_shed_penalties(network_data, find_penalty_rows(settings), get(penalties, "others", nothing), lambda)
+    if uniform_shedding
+        default_penalty = uniform_value * beta
+        load_shedding_penalties = Dict{String,Float64}()
+    else
+        default_penalty = find_others_penalty(settings) * beta
+        load_shedding_penalties = calc_shed_penalties(network_data, find_penalty_rows(settings), beta)
+    end
+    uniform_penalty = uniform_shedding ? default_penalty : 0.0
     add_load_shedding_penalty!(
         network_data;
+        default_penalty=default_penalty,
         uniform=uniform_shedding,
-        uniform_penalty=uniform_penalty,
         penalties=load_shedding_penalties
     )
 
@@ -601,12 +636,14 @@ function run_from_settings(settings; progress=stage -> nothing, activity=nothing
         case_files=case_files,
         objective=settings["objective"],
         lambda=lambda,
+        beta=beta,
         opf_model=settings["opf_model"],
         flow_model=settings["flow_model"],
         target_lines=target.lines,
         run_dynamic_sim=run_dynamic_sim,
         uniform_shedding=uniform_shedding,
         uniform_penalty=uniform_penalty,
+        default_penalty=default_penalty,
         load_shedding_penalties=load_shedding_penalties,
         target_zone=target.zone,
         target_area=target.area,

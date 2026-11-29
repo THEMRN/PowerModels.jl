@@ -38,8 +38,10 @@ if use_config_file
     bus_pairs = [(Int(p[1]), Int(p[2])) for p in cfg["target_bus_pairs"]]
     target_lines = find_branches_by_bus_pairs(network_data, bus_pairs)
     lambda = get(cfg, "lambda", 50000.0)
+    beta = get(cfg, "beta", lambda)                             # unit of the load shedding penalties; the config's penalties are absolute
+    default_penalty = get(cfg, "default_penalty", 20 * beta)    # absolute: loads no penalty names, and every load with uniform shedding
     uniform_shedding = get(cfg, "uniform_shedding", false)
-    uniform_penalty = get(cfg, "uniform_penalty", lambda / 10)
+    uniform_penalty = get(cfg, "uniform_penalty", default_penalty)
     opf_model = get(cfg, "opf_model", "AC")
     flow_model = get(cfg, "p_model", "squared")
     frequency_security = get(cfg, "frequency_security", false)
@@ -52,6 +54,7 @@ if use_config_file
     # network modifications
     add_load_shedding_penalty!(
         network_data;
+        default_penalty=default_penalty,
         uniform=uniform_shedding,
         uniform_penalty=uniform_penalty,
         penalties=load_shedding_penalties
@@ -80,12 +83,14 @@ else
     # settings ------------------------------------
     objective = "flow_shed"    # "opf", "flow", "flow_shed", "opf_shed"
     lambda = 500       # for the flow minimization weight
+    beta = lambda      # unit of the load shedding penalties: a penalty of 2.5 is 2.5 * beta
     opf_model = "AC"
     flow_model = "squared"  # "abs_sum", "squared", "combined"
     frequency_security = false   # RoCoF, QSS and nadir limits on each island's import (frequency.jl)
     voltage_security = false     # loop between the optimizer and each island's voltage collapse indicator (voltage.jl)
     uniform_shedding = false
-    uniform_penalty = 0 * lambda
+    default_penalty = 20 * beta         # loads no penalty names, and every load with uniform shedding
+    uniform_penalty = default_penalty
     load_shedding_penalties = Dict()
 
     # ======================================================================
@@ -110,10 +115,10 @@ else
     for bus in keys(network_data["bus"])
         if parse(Int, bus) in selected_buses        # bus inside the target group
             # spartanb: 2.5, midlands: 0.95
-            load_shedding_penalties[bus] = 2.5 * lambda
+            load_shedding_penalties[bus] = 2.5 * beta
         else                                        # bus outside the target group
             # clemson: 1.6, york: 2.5
-            # load_shedding_penalties[bus] = 1.6 * lambda
+            # load_shedding_penalties[bus] = 1.6 * beta
         end
     end
 
@@ -140,14 +145,14 @@ else
     # load_shedding_penalties = Dict(
     # "3005" => 10000.0,        # top, only load in case c, 100MW
     #------
-    # "3007" => 0.2 * lambda,   # 200MW
-    # "3008" => 2 * lambda,     # 200MW
-    # "153" => 0.5 * lambda,    # 200MW
+    # "3007" => 0.2 * beta,   # 200MW
+    # "3008" => 2 * beta,     # 200MW
+    # "153" => 0.5 * beta,    # 200MW
     #------------------------------
-    # "205" => 5.8 * lambda,      # huge load center, 1200
-    # "203" => 0.9 * lambda,      # 300 MW
+    # "205" => 5.8 * beta,      # huge load center, 1200
+    # "203" => 0.9 * beta,      # 300 MW
     #------
-    # "154" => 4.9 * lambda,   # it has 2 loads 600 + 400      
+    # "154" => 4.9 * beta,   # it has 2 loads 600 + 400      
     # )
     # savnw test case targets --------------------
     # bus-gen map: bus_id => [gen_id, pmax, qmax] 
@@ -179,6 +184,7 @@ else
     # add load shedding penalties ------------------------
     add_load_shedding_penalty!(
         modified_network_data;
+        default_penalty=default_penalty,
         uniform=uniform_shedding,
         uniform_penalty=uniform_penalty,
         penalties=load_shedding_penalties
@@ -195,12 +201,14 @@ result = run_islanding(
     case_files=case_files,
     objective=objective,
     lambda=lambda,
+    beta=beta,
     opf_model=opf_model,
     flow_model=flow_model,
     target_lines=target_lines,
     run_dynamic_sim=run_dynamic_sim,
     uniform_shedding=uniform_shedding,
     uniform_penalty=uniform_penalty,
+    default_penalty=default_penalty,
     load_shedding_penalties=load_shedding_penalties,
     target_zone=(@isdefined(target_zone) ? target_zone : nothing),
     target_area=(@isdefined(target_area) ? target_area : nothing),

@@ -107,7 +107,13 @@ function analyze_load_shedding_results(result, network_data)
 end
 
 
-function add_load_shedding_penalty!(network_data; uniform=false, uniform_penalty=1e10, penalties=Dict())
+"""
+Embed each load's `"shed_penalty"` (absolute, per pu of shed load): with `uniform`, `uniform_penalty`
+on every load; otherwise `penalties` (bus string => penalty) on the loads at those buses and
+`default_penalty` on the rest. `uniform_penalty` is `default_penalty` unless given, so both modes
+share one default (islanding.jl's `default_penalty`).
+"""
+function add_load_shedding_penalty!(network_data; default_penalty, uniform=false, uniform_penalty=default_penalty, penalties=Dict())
     println("=== Adding Load Shedding Penalties ===")
     if uniform
         # Apply a uniform penalty to all loads
@@ -117,7 +123,7 @@ function add_load_shedding_penalty!(network_data; uniform=false, uniform_penalty
     else
         # Apply specific penalties to each load based on the provided list
         # iterate over penalties, find components at the bus, and apply the penalty
-        # and also apply a large default penalty to loads not in the list
+        # and also apply the default penalty to loads not in the list
         for (i, load) in network_data["load"]
             load_bus = load["load_bus"]
             if haskey(penalties, string(load_bus))
@@ -125,7 +131,7 @@ function add_load_shedding_penalty!(network_data; uniform=false, uniform_penalty
                 # println("  Load at bus $(load_bus) (load $i): penalty = $penalty")
                 load["shed_penalty"] = penalty
             else
-                load["shed_penalty"] = 1e4   # Default to a large penalty if not specified
+                load["shed_penalty"] = default_penalty
             end
         end
     end

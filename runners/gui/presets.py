@@ -2,7 +2,7 @@
 Presets: named run settings kept as files, like the commented scenario blocks in islanding.jl
 (gui_plan.md, phase 12). The Run page chooses, saves and deletes them (components/preset_bar.py).
 
-A preset is one JSON file in runners/gui/presets/: the settings (schema 2) at its top level, with two
+A preset is one JSON file in runners/gui/presets/: the settings (schema 3) at its top level, with two
 more keys, `preset` (its name, as the Run page lists it) and `note` (a line about the scenario, or
 ""). The form reads only the settings' own keys, so a preset file passes `validate` as it is. The
 file name comes from the name; the name is what the user sees and types.
@@ -35,7 +35,7 @@ def find_file_stem(name):
 def read_preset(path):
     """
     A preset file as a dict: `key` (its file stem, which tells presets apart), `name`, `note`,
-    `settings` (in the current schema, a file of schema 1 upgraded; without the preset's own keys), `path`, and `error` ("" when it could
+    `settings` (in the current schema, an older file upgraded; without the preset's own keys), `path`, and `error` ("" when it could
     be read; then `settings` is None).
     """
     path = Path(path)
@@ -45,8 +45,8 @@ def read_preset(path):
     except (OSError, ValueError) as error:
         preset["error"] = f"it is not a JSON file that can be read: {error}"
         return preset
-    if not isinstance(data, dict) or data.get("schema") not in (1, SCHEMA):
-        preset["error"] = f"it does not hold settings of schema 1 or {SCHEMA}"
+    if not isinstance(data, dict) or data.get("schema") not in range(1, SCHEMA + 1):
+        preset["error"] = f"it does not hold settings of schema 1 to {SCHEMA}"
         return preset
     preset["name"] = str(data.get("preset") or path.stem)
     preset["note"] = str(data.get("note") or "")

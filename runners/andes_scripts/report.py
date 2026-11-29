@@ -535,8 +535,8 @@ def build_run_info_html(info, ufls_shed_mw=None, ufls_by_group=None):
 
     def fmt_rel(value):
         if isinstance(value, list):
-            return ", ".join(f"{v:g}×λ" for v in value)
-        return f"{value:g}×λ"
+            return ", ".join(f"{v:g}×β" for v in value)
+        return f"{value:g}×β"
 
     items = []
     if info.get("simulator"):

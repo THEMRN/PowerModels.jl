@@ -207,7 +207,7 @@ function solve_scenario!(network_data, target_lines, dyr_file;
     has_penalties = all(haskey(load, "shed_penalty") for load in values(network_data["load"]))
     if contains(objective, "shed") && !has_penalties
         redirect_stdout(devnull) do
-            add_load_shedding_penalty!(network_data; uniform=true, uniform_penalty=SHED_PENALTY)
+            add_load_shedding_penalty!(network_data; uniform=true, default_penalty=SHED_PENALTY)
         end
     end
     if frequency_security

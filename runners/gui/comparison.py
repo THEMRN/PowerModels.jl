@@ -154,6 +154,7 @@ def find_setting_facts(record):
         ("OPF model", run_settings["opf_model"]),
         ("Flow penalty", run_settings["flow_model"]),
         ("λ", results_index.format_number(run_settings["lambda"])),
+        ("β", results_index.format_number(run_settings["beta"])),
         ("Boundary", boundary_text),
         ("Penalties", results_index.describe_penalties({"gui_settings": run_settings})),
         ("Network modifications", "; ".join(modifications) if modifications else "none"),

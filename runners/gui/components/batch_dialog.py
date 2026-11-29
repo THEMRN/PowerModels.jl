@@ -4,7 +4,7 @@ combination of the values is one run, and Add puts them all in the run queue, ea
 of its own. What may take a list, how the runs are made and what keeps them from running is
 batch.py's business; this is its form.
 
-The fields are those batch_islanding.jl sweeps (objective, OPF model, flow penalty, λ, target
+The fields are those batch_islanding.jl sweeps (objective, OPF model, flow penalty, λ, β, target
 zone or area, load shedding penalties) and the load scaling factors of the network
 modifications. The target and the penalties are set here in full: the targets are ticked, and
 the penalty rows start as the form's and can be added, changed and removed, each with a list of
@@ -23,7 +23,7 @@ import batch
 import theme
 from advanced import where
 from components.row_list import RowList
-from settings import FLOW_MODELS, GROUP_KINDS, OBJECTIVES, OPF_MODELS
+from settings import FLOW_MODELS, GROUP_KINDS, OBJECTIVES, OPF_MODELS, find_penalty
 
 # ==================== Settings ====================
 CHOICE_NAMES = {"objective": "objective", "opf_model": "OPF model", "flow_model": "flow penalty"}
@@ -35,14 +35,11 @@ VALUES_HINT = (
     "together. A list of numbers has commas between them, and first:step:last is a range: "
     "1, 2.5, 4 or 1:0.5:3."
 )
-LAMBDA_HINT = (
-    "The penalties are multiples of λ, so in flow_shed a list of λ alone changes the solution "
-    "little or not at all. What moves the trade-off there is a penalty."
-)
+WEIGHTS_HINT = "In flow_shed the solution follows λ / β only, so a list of λ moves it as a list of β does."
 TARGET_HINT = "A penalty row stays on the {kind} it names. A row for the target {kind} is on each run's own target."
 PENALTY_HINT = (
     "Rows count from the top down: where rows reach the same load, the lower row counts. "
-    "All other loads are those no row reaches; empty is the default."
+    "All other loads are those no row reaches."
 )
 PAIRED_HINT = (
     "Paired: the lists go together by position, the first values in one run, the second in the "
@@ -121,7 +118,8 @@ class BatchDialog:
                         self._build_choices("Objective", "objective", OBJECTIVES, spec["objective"])
                         self._build_choices("OPF model", "opf_model", OPF_MODELS, spec["opf_model"])
                         self._build_choices("Flow penalty", "flow_model", FLOW_MODELS, spec["flow_model"])
-                        self._build_list("Flow weight λ", "lambda", spec["lambda"], hint=LAMBDA_HINT)
+                        self._build_list("Flow weight λ", "lambda", spec["lambda"])
+                        self._build_list("Shed weight β", "beta", spec["beta"], hint=WEIGHTS_HINT)
                         if kind in GROUP_KINDS:
                             names = [group["name"] for group in self.study.groups]
                             self._build_choices(f"Target {kind}", "target", names, spec["target"], hint=TARGET_HINT.format(kind=kind))
@@ -217,7 +215,7 @@ class BatchDialog:
             if key not in kinds:
                 continue
             name = row["name"] if row["kind"] == "bus" else self.study.match_group(row["name"])
-            rows.append({"key": key, "name": name, "values": batch.format_values([row["times_lambda"]])})
+            rows.append({"key": key, "name": name, "values": batch.format_values([row["times_beta"]])})
         return rows
 
     def _build_penalties(self):
@@ -229,14 +227,14 @@ class BatchDialog:
         is_uniform = penalties.get("uniform") is not None
         self.penalty_rows = self._find_penalty_rows()
         with ui.element("div").classes("batch-head"):
-            theme.eyebrow("LOAD SHEDDING PENALTIES, × λ").classes("exact")      # as typed: capitals would turn λ into Λ
+            theme.eyebrow("LOAD SHEDDING PENALTIES, × β").classes("exact")      # as typed: capitals would turn β into Β
             with ui.element("div").classes("batch-choices"):
                 self.paired = ui.checkbox("paired", value=False, on_change=self._penalty_mode_changed)
                 self.uniform = ui.checkbox("uniform", value=is_uniform, on_change=self._penalty_mode_changed)
         with theme.fields().classes("batch-fields") as self.uniform_box:
             theme.label("Every load")
             self.uniform_values = ui.input(
-                value=batch.format_values([penalties.get("uniform")]), on_change=self._update
+                value=batch.format_values([find_penalty(penalties, "uniform")]), on_change=self._update
             ).props("debounce=300")
         with theme.stack() as self.rows_box:
             self.row_list = RowList(
@@ -250,7 +248,7 @@ class BatchDialog:
             with ui.element("div").classes("edit-row batch-penalty-row"):
                 theme.label("All other loads").classes("wide")
                 self.others = ui.input(
-                    value=batch.format_values([penalties.get("others")]), placeholder="default", on_change=self._update
+                    value=batch.format_values([find_penalty(penalties, "others")]), on_change=self._update
                 ).props("debounce=300")
             theme.hint(PENALTY_HINT)
             self.paired_hint = theme.hint(PAIRED_HINT)
@@ -381,11 +379,11 @@ class BatchDialog:
                 kind, name = self.settings["boundary"]["kind"], targets[0] if targets else ""
             else:
                 name = int(row["name"]) if is_bus else str(row["name"])
-            rows.append({"kind": kind, "name": name, "except": is_except and not is_bus, "times_lambda": values[0]})
+            rows.append({"kind": kind, "name": name, "except": is_except and not is_bus, "times_beta": values[0]})
             row_values.append(values)
             follows.append(follows_target)
             counts.append((label, len(values)))
-        others = self._read_values("All other loads", self.others.value, problems, needed=False, unique=not is_paired) or [None]
+        others = self._read_values("All other loads", self.others.value, problems, unique=not is_paired)
         counts.append(("all other loads", len(others)))
 
         # paired lists go together by position, so those with more than one value have the same number
@@ -393,7 +391,7 @@ class BatchDialog:
             has = ", ".join(f"{label} has {count}" for label, count in counts if count > 1)
             problems.append(f"paired lists need the same number of values, or one value: {has}")
         spec = {"penalty_rows": row_values, "others": others, "penalty_paired": is_paired, "penalty_follows": follows}
-        return {"uniform": None, "rows": rows, "others": others[0]}, spec
+        return {"uniform": None, "rows": rows, "others": others[0] if others else None}, spec
 
     def _read(self):
         """

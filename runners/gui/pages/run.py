@@ -48,8 +48,8 @@ SIMULATOR_LABELS = {"andes": "ANDES", "psse": "PSS®E"}
 OBJECTIVE_READS = {  # objective -> the parts of the form it reads (src/core/objective.jl); the others are dimmed
     "opf": set(),
     "flow": {"flow_model"},
-    "flow_shed": {"flow_model", "lambda", "penalties"},
-    "opf_shed": {"lambda", "penalties"},  # λ as the unit of the penalties
+    "flow_shed": {"flow_model", "lambda", "beta", "penalties"},
+    "opf_shed": {"beta", "penalties"},
 }
 FLOW_PENALTIES = {  # flow model -> the flow penalty over the boundary lines: (AC, DC, which has no q)
     "squared": ("Σp² + Σq²", "Σp²"),
@@ -141,11 +141,13 @@ def find_runs_signature(ctx):
 
 
 def describe_settings(run_settings):
-    """The settings on one line, for the toolbar while the sheet is folded: case, objective, model, boundary, λ."""
+    """The settings on one line, for the toolbar while the sheet is folded: case, objective, model, boundary, λ, β."""
     parts = [Path(run_settings["case"]).name or "no case", run_settings["objective"], run_settings["opf_model"]]
     parts.append(describe_boundary(run_settings))
     if run_settings["lambda"] is not None:
         parts.append(f"λ {run_settings['lambda']:g}")
+    if run_settings["beta"] is not None:
+        parts.append(f"β {run_settings['beta']:g}")
     if run_settings["output_tag"]:
         parts.append(f"tag {run_settings['output_tag']}")
     return "  ·  ".join(parts)
@@ -177,7 +179,7 @@ class RunForm:
         self.penalty_signature = None  # what the penalty rows were last built from
         self.penalty_rows = (
             []
-        )  # [{"kind": "zone" | "area" | "bus", "name", "except", "times_lambda"}], in the order they apply
+        )  # [{"kind": "zone" | "area" | "bus", "name", "except", "times_beta"}], in the order they apply
         self.modifications = {}  # network modifications, as in the settings; the advanced dialog edits them
         self.on_modifications = None  # called when the modifications, or the study they are for, may have changed
         self.writing = False  # write() is filling the form: change handlers stay quiet
@@ -202,6 +204,8 @@ class RunForm:
                 self.flow_model = ui.select(FLOW_MODELS, value="squared", on_change=self._changed)
                 self.lam_label = theme.label("Flow weight λ")
                 self.lam = ui.number(value=500, min=0)
+                self.beta_label = theme.label("Shed weight β")
+                self.beta = ui.number(value=500, min=0)
 
             with theme.Section("Boundary") as boundary_section:
                 with theme.fields():
@@ -221,11 +225,11 @@ class RunForm:
                     self.uniform = ui.checkbox("uniform", on_change=self._changed).tooltip("One penalty for every load")
                 with theme.fields() as self.uniform_box:
                     theme.label("Every load")
-                    self.uniform_value = ui.number(min=0, suffix="× λ")
+                    self.uniform_value = ui.number(min=0, suffix="× β")
                 with theme.stack() as self.penalty_box:
                     with ui.element("div").classes("penalty-row"):
                         theme.eyebrow("Where").classes("wide")
-                        theme.eyebrow("× λ").classes("exact")
+                        theme.eyebrow("× β").classes("exact")
 
                     @ui.refreshable
                     def penalty_list():
@@ -237,9 +241,7 @@ class RunForm:
                         theme.button("Add row", icon="plus", kind="ghost", small=True, on_click=self._add_penalty_row)
                     with ui.element("div").classes("penalty-row"):
                         theme.label("All other loads").classes("wide")
-                        self.others = ui.number(min=0, placeholder="default").tooltip(
-                            "Empty: the default, 1e4 as it is, not a multiple of λ"
-                        )
+                        self.others = ui.number(min=0)
                     theme.hint(
                         "Rows count from the top down: where rows reach the same load, the lower row counts. "
                         "All other loads are those no row reaches."
@@ -281,6 +283,7 @@ class RunForm:
             self.opf_model,
             self.flow_model,
             self.lam,
+            self.beta,
             boundary_section,
             penalties,
             security_section,
@@ -290,7 +293,7 @@ class RunForm:
 
     def _build_penalty_rows(self):
         """
-        One line per penalty row: kind, zone, area or bus, the penalty in multiples of λ, the arrows
+        One line per penalty row: kind, zone, area or bus, the penalty in multiples of β, the arrows
         that move it up and down (the order is the order the rows apply in), and a remove button.
         """
         kinds = self._find_penalty_kinds()
@@ -312,9 +315,9 @@ class RunForm:
                     on_change=lambda event, row=row: row.update(name=event.value),
                 )
                 ui.number(
-                    value=row["times_lambda"],
+                    value=row["times_beta"],
                     min=0,
-                    on_change=lambda event, row=row: row.update(times_lambda=event.value),
+                    on_change=lambda event, row=row: row.update(times_beta=event.value),
                 )
                 with ui.element("div").classes("move-buttons"):
                     up = theme.button(
@@ -412,7 +415,7 @@ class RunForm:
     def _add_penalty_row(self):
         """A new row at the bottom, where it counts over the rows above it."""
         self.penalty_rows.append(
-            {"kind": next(iter(self._find_penalty_kinds())), "name": None, "except": False, "times_lambda": None}
+            {"kind": next(iter(self._find_penalty_kinds())), "name": None, "except": False, "times_beta": None}
         )
         self.penalty_list.refresh()
 
@@ -582,6 +585,7 @@ class RunForm:
             "opf_model": self.opf_model.value,
             "flow_model": self.flow_model.value,
             "lambda": self.lam.value,
+            "beta": self.beta.value,
             "boundary_kind": self.boundary_kind.value,
             "boundary_name": self.boundary_name.value,
             "bus_pairs_text": self.bus_pairs.value,
@@ -644,6 +648,7 @@ class RunForm:
             self.opf_model.set_value(values["opf_model"])
             self.flow_model.set_value(values["flow_model"])
             self.lam.set_value(values["lambda"])
+            self.beta.set_value(values["beta"])
 
             # the kind first, then the names it offers
             kind = values["boundary_kind"]
@@ -680,7 +685,7 @@ class RunForm:
     async def take(self, case, *, boundary=None, penalty_rows=()):
         """
         Fill in what another page chose for `case` (the Network page): a boundary (as in the
-        settings), or penalty rows ({kind, name, times_lambda}), which go to the bottom of
+        settings), or penalty rows ({kind, name, times_beta}), which go to the bottom of
         the list, where they count over the rows above (a row for the same place goes, not to count
         twice). The rest of the form stays, except that a change of case drops what named the
         other case, as choosing the case by hand does.
@@ -720,7 +725,7 @@ class RunForm:
                 "kind": row["kind"],
                 "name": int(row["name"]) if is_bus else str(row["name"]),
                 "except": False,
-                "times_lambda": row["times_lambda"],
+                "times_beta": row["times_beta"],
             }
             penalties["rows"] = [old for old in penalties["rows"] if not is_same_target(old, new_row)]
             penalties["rows"].append(new_row)
@@ -790,6 +795,7 @@ class RunForm:
         reads = OBJECTIVE_READS.get(objective, set())
         theme.dim_unused([self.flow_model_label, self.flow_model], "flow_model" not in reads)
         theme.dim_unused([self.lam_label, self.lam], "lambda" not in reads)
+        theme.dim_unused([self.beta_label, self.beta], "beta" not in reads)
         theme.dim_unused([self.penalties_section], "penalties" not in reads)
 
     def _update_boundary(self):

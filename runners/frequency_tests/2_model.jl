@@ -17,8 +17,8 @@ const OUTPUT_DIR = joinpath(TEST_RESULTS, "model")
 const SAME_OBJECTIVE = 1e-6         # relative, "unchanged" solutions
 const SAME_IMPORT = 1e-3            # MW, "unchanged" solutions
 
-# user's penalties from islanding.jl: 2.5 lambda inside SPARTANB (lambda = 500), the default elsewhere
-spartanb_user_penalties!(data) = add_load_shedding_penalty!(data;
+# user's penalties from islanding.jl: 2.5 beta inside SPARTANB (beta = lambda = 500), the default (20 beta) elsewhere
+spartanb_user_penalties!(data) = add_load_shedding_penalty!(data; default_penalty=20 * 500,
     penalties=Dict(string(bus) => 2.5 * 500 for bus in find_buses_by_zone(data, "SPARTANB")))
 
 # ==================== Tests ====================

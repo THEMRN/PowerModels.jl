@@ -107,7 +107,7 @@ class NetworkPage:
             self.zoom_button = theme.button("Zoom to it", kind="ghost", on_click=self._zoom_to_selection)
             self.clear_button = theme.button("Clear", kind="ghost", on_click=self._clear_selection)
         with theme.line():
-            self.penalty_value = ui.number(placeholder="× λ", min=0).classes("field-penalty")
+            self.penalty_value = ui.number(placeholder="× β", min=0).classes("field-penalty")
             self.penalty_button = theme.button("Set penalty", kind="soft", on_click=self._set_penalty, busy=True)
             with self.penalty_button:
                 self.penalty_tooltip = ui.tooltip()
@@ -463,10 +463,10 @@ class NetworkPage:
         elif self.mode == "group":
             name = self.network.find_group_name(self.kind, self.group)
             target_tip = f"The Run form gets {self.kind} {name} as its boundary, the lines drawn in red"
-            penalty_tip = f"A load shedding penalty for {self.kind} {name}, in multiples of λ"
+            penalty_tip = f"A load shedding penalty for {self.kind} {name}, in multiples of β"
         elif self.mode == "buses":
             target_tip = f"The Run form gets the {len(boundary)} bus pairs around these buses as its boundary"
-            penalty_tip = "A load shedding penalty for each of these buses that has a load, in multiples of λ"
+            penalty_tip = "A load shedding penalty for each of these buses that has a load, in multiples of β"
         else:
             target_tip = f"The Run form gets these {len(boundary)} bus pairs as its boundary"
             penalty_tip = "A penalty is for loads: select a zone or an area, or buses"
@@ -646,18 +646,18 @@ class NetworkPage:
         await self._send_to_run(boundary=boundary)
 
     async def _set_penalty(self):
-        times_lambda = self.penalty_value.value
-        if times_lambda is None:
-            ui.notify("Type the penalty first, in multiples of λ.", position="top")
+        times_beta = self.penalty_value.value
+        if times_beta is None:
+            ui.notify("Type the penalty first, in multiples of β.", position="top")
             return
         if self.mode == "group":
-            rows = [{"kind": self.kind, "name": self.network.find_group_name(self.kind, self.group), "times_lambda": times_lambda}]
+            rows = [{"kind": self.kind, "name": self.network.find_group_name(self.kind, self.group), "times_beta": times_beta}]
         else:
             with_load = [bus["bus"] for bus in self.network.buses if bus["bus"] in set(self.buses) and bus["pd_mw"]]
             if not with_load:
                 ui.notify("None of these buses has a load.", position="top")
                 return
-            rows = [{"kind": "bus", "name": bus, "times_lambda": times_lambda} for bus in with_load]
+            rows = [{"kind": "bus", "name": bus, "times_beta": times_beta} for bus in with_load]
         await self._send_to_run(penalty_rows=rows)
 
 

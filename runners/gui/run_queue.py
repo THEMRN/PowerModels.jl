@@ -23,7 +23,7 @@ class RunQueue:
     """
     `entries` are the runs that wait, the first to start first. Each is a dict:
     - `key` (its own number, which stays when the queue is reordered);
-    - `settings` (schema 2, as the form gave them);
+    - `settings` (schema 3, as the form gave them);
     - `compare` (True for a run that goes to the Compare page once it finishes, as a batch's do);
     - `added` (clock time as text).
 

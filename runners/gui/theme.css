@@ -1966,8 +1966,9 @@ input[type="number"]::-webkit-outer-spin-button {
 .sortable-table .data-table td:first-child {
   padding-left: 12px;
 }
-.sortable-table .data-table th.col-lambda {
-  text-transform: none;         /* λ, not Λ */
+.sortable-table .data-table th.col-lambda,
+.sortable-table .data-table th.col-beta {
+  text-transform: none;         /* λ and β, not Λ and Β */
 }
 .sortable-table .data-table th.sorted {
   color: var(--ink);

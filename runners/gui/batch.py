@@ -10,16 +10,17 @@ script). And a penalty row may follow the target: in each run it is for that run
 or area (or for all but it), so the penalties move with the island.
 
 What may take a list is what batch_islanding.jl sweeps, and the load scaling factors:
-the objective, the flow penalty, the OPF model, λ, the target zone or area, every load shedding
-penalty (× λ), and the factor of every load scaling among the network modifications.
+the objective, the flow penalty, the OPF model, λ, β, the target zone or area, every load shedding
+penalty (× β), and the factor of every load scaling among the network modifications.
 
 A batch is described by its `spec`, one list of values per field (`find_base_spec` gives the
 spec of settings as they are, every list with one value):
-    objective, flow_model, opf_model, lambda     lists of values
+    objective, flow_model, opf_model, lambda,    lists of values
+    beta
     target                                       zone or area names; left out for bus pairs
     uniform                                      penalties of every load; with uniform shedding only
     penalty_rows                                 one list per penalty row; without uniform shedding
-    others                                       penalties of all other loads (None is the default)
+    others                                       penalties of all other loads
     penalty_paired                               True when penalty_rows and others go together by position
     penalty_follows                              per penalty row, True when it is for each run's target
     load_scaling                                 one list of factors per load scaling
@@ -101,6 +102,7 @@ def find_base_spec(settings):
         "flow_model": [settings["flow_model"]],
         "opf_model": [settings["opf_model"]],
         "lambda": [settings["lambda"]],
+        "beta": [settings["beta"]],
         "load_scaling": [[entry.get("factor")] for entry in find_scalings(settings)],
     }
     if settings["boundary"]["kind"] in GROUP_KINDS:
@@ -108,7 +110,7 @@ def find_base_spec(settings):
     if penalties.get("uniform") is not None:
         spec["uniform"] = [penalties["uniform"]]
     else:
-        spec["penalty_rows"] = [[row["times_lambda"]] for row in penalties.get("rows", [])]
+        spec["penalty_rows"] = [[row["times_beta"]] for row in penalties.get("rows", [])]
         spec["others"] = [penalties.get("others")]
     return spec
 
@@ -142,7 +144,7 @@ def build_dimension(values, apply, describe, tag_group=None, tag_prefix="", tag_
 def find_dimensions(settings, spec):
     """
     The fields of a batch in the order batch_islanding.jl sweeps them (the first varies slowest):
-    objective, flow penalty, OPF model, λ, target, penalties, then the load scalings.
+    objective, flow penalty, OPF model, λ, β, target, penalties, then the load scalings.
     """
     penalty_pair = PENALTY_PAIR if spec.get("penalty_paired") else None
     follows = spec.get("penalty_follows", [])
@@ -168,7 +170,7 @@ def find_dimensions(settings, spec):
         run_settings["penalties"]["others"] = value
 
     def set_penalty_row(position):
-        return lambda run_settings, value: run_settings["penalties"]["rows"][position].update(times_lambda=value)
+        return lambda run_settings, value: run_settings["penalties"]["rows"][position].update(times_beta=value)
 
     def set_scaling(position):
         return lambda run_settings, value: run_settings["modifications"]["load_scaling"][position].update(factor=value)
@@ -178,6 +180,7 @@ def find_dimensions(settings, spec):
         build_dimension(spec["flow_model"], set_field("flow_model"), str, "flow_model"),
         build_dimension(spec["opf_model"], set_field("opf_model"), str, "opf_model", tag_text=str.lower),
         build_dimension(spec["lambda"], set_field("lambda"), lambda value: f"λ {value:g}", "lambda", "lam", format_tag_number),
+        build_dimension(spec["beta"], set_field("beta"), lambda value: f"β {value:g}", "beta", "beta", format_tag_number),
     ]
     if "target" in spec:
         dimensions.append(
@@ -186,14 +189,14 @@ def find_dimensions(settings, spec):
         )
     if "uniform" in spec:
         dimensions.append(
-            build_dimension(spec["uniform"], set_uniform, lambda value: f"uniform {value:g} λ", "uniform", "uni", format_tag_number)
+            build_dimension(spec["uniform"], set_uniform, lambda value: f"uniform {value:g} β", "uniform", "uni", format_tag_number)
         )
     for position, values in enumerate(spec.get("penalty_rows", [])):
         row = settings["penalties"]["rows"][position]
         dimensions.append(
             build_dimension(
                 values, set_penalty_row(position),
-                lambda value, row=row, position=position: f"{describe_row(row, position)} {value:g} λ",
+                lambda value, row=row, position=position: f"{describe_row(row, position)} {value:g} β",
                 "penalty", "pen", format_tag_number, pair=penalty_pair,
             )
         )
@@ -201,7 +204,7 @@ def find_dimensions(settings, spec):
         dimensions.append(
             build_dimension(
                 spec["others"], set_others,
-                lambda value: "others default" if value is None else f"others {value:g} λ",
+                lambda value: f"others {value:g} β",
                 "others", "oth", format_tag_number, pair=penalty_pair,
             )
         )
@@ -295,7 +298,7 @@ def expand_batch(settings, spec, tag_prefix):
     """
     The runs of a batch, one per combination of the spec's values (paired lists by position): a list of
     {"settings", "varied", "folder"}. `settings` are the run's own, with its output tag;
-    `varied` says what this run has of the fields that vary ("λ 500  ·  zone SPARTANB 2.5 λ");
+    `varied` says what this run has of the fields that vary ("λ 500  ·  zone SPARTANB 2.5 β");
     `folder` is the results folder it writes to. Raises ValueError for a batch of more than
     MAX_RUNS runs, of none (a field without a value), or of paired lists of different lengths.
     """

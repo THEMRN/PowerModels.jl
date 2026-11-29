@@ -8,6 +8,10 @@
 #   "run_psse"               : Bool (default true)
 #   "objective"              : String or Vector{String} (sweep), default "flow"
 #   "lambda"                 : Number or Vector (sweep), default 500
+#   "beta"                   : Number or Vector (sweep), unit of the load shedding
+#                              penalties, default the run's lambda
+#   "default_penalty"        : Number, the penalty of loads no spec names, as a
+#                              multiple of beta, default 20 (as islanding.jl)
 #   "flow_model"             : String or Vector{String} (sweep), default "squared"
 #   "opf_model"              : String or Vector{String} (sweep), default "AC"
 #   "frequency_security"     : Bool (default false), RoCoF/QSS/nadir limits on
@@ -23,7 +27,7 @@
 #                              When target_lines is absent, the run's lines are
 #                              the zone boundary branches.
 #   "load_shedding_penalties": penalty spec Dict, or Vector of specs (sweep).
-#       Penalty numbers are multiples of lambda (2.5 means 2.5 * lambda).
+#       Penalty numbers are multiples of beta (2.5 means 2.5 * beta).
 #       Supported forms:
 #         Dict("custom" => Dict("205" => 5.8, "203" => 0.9))
 #             explicit bus => penalty entries
@@ -84,7 +88,7 @@ scenarios = [
 ]
 # ==============================================================
 
-const SWEEP_FIELDS = ["objective", "flow_model", "opf_model", "lambda", "target_zones", "load_shedding_penalties"]
+const SWEEP_FIELDS = ["objective", "flow_model", "opf_model", "lambda", "beta", "target_zones", "load_shedding_penalties"]
 
 # Expand a scenario dict into individual run dicts (cross product of all
 # fields given as vectors). Returns the runs and the names of swept fields.
@@ -103,22 +107,22 @@ function expand_scenario(scenario::AbstractDict)
 end
 
 # Resolve a load_shedding_penalties spec into a bus => penalty dict.
-# Penalty numbers in the spec are multiples of lambda.
-function resolve_penalties(network_data, spec, lambda)
+# Penalty numbers in the spec are multiples of beta.
+function resolve_penalties(network_data, spec, beta)
     penalties = Dict{String,Float64}()
     spec === nothing && return penalties
     if haskey(spec, "custom")
         for (bus, p) in spec["custom"]
-            penalties[string(bus)] = Float64(p) * lambda
+            penalties[string(bus)] = Float64(p) * beta
         end
     elseif haskey(spec, "zone")
-        p = Float64(spec["penalty"]) * lambda
+        p = Float64(spec["penalty"]) * beta
         for bus in find_buses_by_zone(network_data, spec["zone"])
             penalties[string(bus)] = p
         end
     elseif haskey(spec, "zones")
         for zone_spec in spec["zones"]
-            p = Float64(zone_spec["penalty"]) * lambda
+            p = Float64(zone_spec["penalty"]) * beta
             for bus in find_buses_by_zone(network_data, zone_spec["zone"])
                 penalties[string(bus)] = p
             end
@@ -129,7 +133,7 @@ function resolve_penalties(network_data, spec, lambda)
         for zone in zones
             union!(excluded, find_buses_by_zone(network_data, zone))
         end
-        p = Float64(spec["penalty"]) * lambda
+        p = Float64(spec["penalty"]) * beta
         for (_, bus) in network_data["bus"]
             bus_id = Int(bus["bus_i"])
             bus_id in excluded && continue
@@ -154,6 +158,8 @@ function tag_component(field::String, value)
         return "pen"
     elseif field == "target_zones"
         return value isa AbstractString ? lowercase(value) : join(lowercase.(value), "-")
+    elseif field == "beta"
+        return "beta$(value)"           # a lambda tag is the bare number
     else
         return string(value)
     end
@@ -183,6 +189,8 @@ for (run_idx, (scenario_idx, run, swept)) in enumerate(all_runs)
     run_psse = get(run, "run_psse", true)
     objective = get(run, "objective", "flow")
     lambda = get(run, "lambda", 500)
+    beta = get(run, "beta", lambda)
+    default_penalty = get(run, "default_penalty", 20) * beta
     opf_model = get(run, "opf_model", "AC")
     flow_model = get(run, "flow_model", "squared")
     frequency_security = get(run, "frequency_security", false)
@@ -198,7 +206,7 @@ for (run_idx, (scenario_idx, run, swept)) in enumerate(all_runs)
     println("===========================================================")
     println("Run $run_idx/$(length(all_runs))  (scenario $scenario_idx)")
     println("  case:       $src_case_path")
-    println("  objective:  $objective   lambda: $lambda")
+    println("  objective:  $objective   lambda: $lambda   beta: $beta")
     println("  opf_model:  $opf_model   flow_model: $flow_model")
     haskey(run, "target_zones") && println("  zones:      $(run["target_zones"])")
     haskey(run, "target_lines") && println("  lines:      $(run["target_lines"])")
@@ -244,11 +252,11 @@ for (run_idx, (scenario_idx, run, swept)) in enumerate(all_runs)
 
         # load shedding penalties
         load_shedding_penalties = resolve_penalties(
-            network_data, get(run, "load_shedding_penalties", nothing), lambda)
+            network_data, get(run, "load_shedding_penalties", nothing), beta)
         add_load_shedding_penalty!(
             network_data;
+            default_penalty=default_penalty,
             uniform=false,
-            uniform_penalty=0.0,
             penalties=load_shedding_penalties,
         )
 
@@ -258,10 +266,12 @@ for (run_idx, (scenario_idx, run, swept)) in enumerate(all_runs)
             case_files=case_files,
             objective=objective,
             lambda=lambda,
+            beta=beta,
             opf_model=opf_model,
             flow_model=flow_model,
             target_lines=target_lines,
             run_dynamic_sim=run_psse,
+            default_penalty=default_penalty,
             load_shedding_penalties=load_shedding_penalties,
             target_zone=target_zone,
             selected_buses=selected_buses,

@@ -206,7 +206,9 @@ end
 Run the full islanding pipeline on `network_data` (which is mutated: settings
 are embedded and, when `run_dynamic_sim=true`, the solution is written back into it).
 Load shedding penalties are expected to already be applied to the network via
-`add_load_shedding_penalty!` before calling this function.
+`add_load_shedding_penalty!` before calling this function. `beta` is their unit (by default
+`lambda`), `default_penalty` the absolute penalty of the loads `load_shedding_penalties` does not
+name; both are only recorded, and the report gives the penalties as multiples of `beta`.
 
 `output_tag` optionally suffixes the results folder so multiple runs with the
 same case/objective don't overwrite each other.
@@ -256,12 +258,14 @@ function run_islanding(network_data;
     case_files,
     objective::AbstractString,
     lambda::Real,
+    beta::Real=lambda,
     opf_model::AbstractString,
     flow_model::AbstractString,
     target_lines,
     run_dynamic_sim::Bool,
     uniform_shedding::Bool=false,
     uniform_penalty::Real=0.0,
+    default_penalty=nothing,
     load_shedding_penalties=Dict(),
     target_zone=nothing,
     target_area=nothing,
@@ -319,6 +323,7 @@ function run_islanding(network_data;
         case_files=(raw=case_files.raw, dyr=case_files.dyr),
         objective=objective,
         lambda=lambda,
+        beta=beta,
         opf_model=opf_model,
         flow_model=flow_model,
         target_lines=target_line_records,
@@ -327,6 +332,7 @@ function run_islanding(network_data;
         load_shedding_penalties=load_shedding_penalties,
         uniform_shedding=uniform_shedding,
         uniform_penalty=uniform_penalty,
+        default_penalty=default_penalty,
         frequency_security=frequency_security,
         voltage_security=voltage_security,
         max_rocof=max_rocof,
@@ -429,10 +435,11 @@ function run_islanding(network_data;
     if target_area !== nothing
         run_info["target_area"] = target_area
     end
+    # penalties as multiples of beta
     if uniform_shedding
-        run_info["uniform_penalty_rel"] = lambda != 0 ? uniform_penalty / lambda : uniform_penalty
-    elseif !isempty(load_shedding_penalties) && lambda != 0
-        ratios = sort(unique(round.(collect(values(load_shedding_penalties)) ./ lambda, digits=4)))
+        run_info["uniform_penalty_rel"] = beta != 0 ? uniform_penalty / beta : uniform_penalty
+    elseif !isempty(load_shedding_penalties) && beta != 0
+        ratios = sort(unique(round.(collect(values(load_shedding_penalties)) ./ beta, digits=4)))
         run_info["shed_penalty_rel"] = length(ratios) == 1 ? ratios[1] : ratios
         if selected_buses !== nothing
             penalized_buses = Set(parse(Int, k) for k in keys(load_shedding_penalties))

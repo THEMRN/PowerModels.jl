@@ -89,7 +89,7 @@ if "passfail" in PARTS
         islands = find_test_islands(network_data, target_lines, case_files.dyr)
         uniform_shedding = contains(test_run.objective, "shed")
         uniform_shedding && redirect_stdout(devnull) do
-            add_load_shedding_penalty!(network_data; uniform=true, uniform_penalty=SHED_PENALTY)
+            add_load_shedding_penalty!(network_data; uniform=true, default_penalty=SHED_PENALTY)
         end
 
         # run_islanding writes into results/psse/<case>_<objective>_<tag>; the folder is moved afterwards

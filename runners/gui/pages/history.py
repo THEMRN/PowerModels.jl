@@ -32,6 +32,7 @@ COLUMNS = [
     {"key": "tag", "label": "Tag", "wide": True},
     {"key": "boundary", "label": "Boundary", "wide": True},
     {"key": "lambda", "label": "λ", "numeric": True},
+    {"key": "beta", "label": "β", "numeric": True},
     {"key": "penalties", "label": "Penalties", "wide": True},
     {"key": "shed", "label": "Shed (MW)", "numeric": True},
     {"key": "simulator", "label": "Simulation"},
@@ -117,6 +118,7 @@ def build_table_row(row):
         "tag": row["tag"] or NO_VALUE,
         "boundary": row["boundary"],
         "lambda": results_index.format_number(row["lambda"]),
+        "beta": results_index.format_number(row["beta"]),
         "penalties": row["penalties"],
         "shed": results_index.format_number(row["shed_mw"]),
         "simulator": row["simulator"],
@@ -124,7 +126,7 @@ def build_table_row(row):
         "solver": solver,
         "status": results_index.STATUS_LABELS[row["status"]],
         "report": "report" if row["report"] else NO_VALUE,
-        "sort": {"time": row["time"], "lambda": row["lambda"], "shed": row["shed_mw"]},
+        "sort": {"time": row["time"], "lambda": row["lambda"], "beta": row["beta"], "shed": row["shed_mw"]},
     }
 
 
@@ -179,6 +181,7 @@ def describe_settings_row(row):
         boundary = format_bus_pairs(results_index.find_bus_pairs(target_lines))
     facts.append(("Boundary", f"{boundary} ({len(target_lines)} branches)"))
     facts.append(("λ", results_index.format_number(record.get("lambda"))))
+    facts.append(("β", results_index.format_number(results_index.find_record_beta(record))))
     facts.append(("Penalties", row["penalties"]))
     if gui_settings:
         modifications = advanced.describe(gui_settings.get("modifications") or {})

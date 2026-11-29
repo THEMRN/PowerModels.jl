@@ -22,7 +22,7 @@ import re
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
 
-from settings import GROUP_KINDS, OBJECTIVES, REQUIREMENT_KEYS, default_settings, describe_penalty_row, upgrade_settings
+from settings import GROUP_KINDS, LEGACY_DEFAULT_PENALTY, OBJECTIVES, REQUIREMENT_KEYS, clean_number, default_settings, describe_penalty_row, upgrade_settings
 
 # ==================== Settings ====================
 RESULTS_DIR = Path("results") / "psse"           # relative to the repo root
@@ -152,39 +152,50 @@ def find_bus_pairs(target_lines):
 
 def describe_penalties(record):
     """
-    The load shedding penalties of a record, short, in multiples of λ: "uniform 0.01 λ",
-    "zone Spartanb 2.5 λ, all but zone Spartanb 1.6 λ", "85 buses at 2.5 λ". "none set" when loads
-    keep the default penalty. The rows of zones and areas come in their order, then the buses.
+    The load shedding penalties of a record, short, in multiples of β: "uniform 0.01 β",
+    "zone Spartanb 2.5 β, all but zone Spartanb 1.6 β, others 20 β", "85 buses at 2.5 β". "none
+    set" when every load has the default penalty. The rows of zones and areas come in their order,
+    then the buses, then all other loads. A script's record from before β and its default penalty
+    were recorded leaves out all other loads.
     """
     gui_settings = record.get("gui_settings")
     if gui_settings:
         penalties = upgrade_settings(gui_settings)["penalties"]
         if penalties.get("uniform") is not None:
-            return f"uniform {format_number(penalties['uniform'])} λ"
+            return f"uniform {format_number(penalties['uniform'])} β"
         rows = penalties.get("rows", [])
-        parts = [f"{describe_penalty_row(row)} {format_number(row['times_lambda'])} λ" for row in rows if row["kind"] != "bus"]
+        parts = [f"{describe_penalty_row(row)} {format_number(row['times_beta'])} β" for row in rows if row["kind"] != "bus"]
         bus_rows = [row for row in rows if row["kind"] == "bus"]
         if len(bus_rows) == 1:
-            parts.append(f"bus {bus_rows[0]['name']} {format_number(bus_rows[0]['times_lambda'])} λ")
+            parts.append(f"bus {bus_rows[0]['name']} {format_number(bus_rows[0]['times_beta'])} β")
         elif bus_rows:
-            parts.append(describe_spread(len(bus_rows), [row["times_lambda"] for row in bus_rows]))
+            parts.append(describe_spread(len(bus_rows), [row["times_beta"] for row in bus_rows]))
         if penalties.get("others") is not None:
-            parts.append(f"others {format_number(penalties['others'])} λ")
+            parts.append(f"others {format_number(penalties['others'])} β")
         return ", ".join(parts) or "none set"
 
-    lam = record.get("lambda") or 1
+    beta = find_record_beta(record) or 1
     if record.get("uniform_shedding"):
-        return f"uniform {format_number(round(record.get('uniform_penalty', 0) / lam, 10))} λ"
-    values = [round(value / lam, 10) for value in (record.get("load_shedding_penalties") or {}).values()]
-    return describe_spread(len(values), values) if values else "none set"
+        return f"uniform {format_number(round(record.get('uniform_penalty', 0) / beta, 10))} β"
+    values = [round(value / beta, 10) for value in (record.get("load_shedding_penalties") or {}).values()]
+    parts = [describe_spread(len(values), values)] if values else []
+    if record.get("default_penalty") is not None:
+        parts.append(f"others {format_number(round(record['default_penalty'] / beta, 10))} β")
+    return ", ".join(parts) or "none set"
+
+
+def find_record_beta(record):
+    """The unit of a record's load shedding penalties: its β, or its λ for a run from before β (2026-11-29), whose penalties were multiples of λ."""
+    beta = record.get("beta")
+    return record.get("lambda") if beta is None else beta
 
 
 def describe_spread(count, values):
-    """"85 buses at 2.5 λ", or "12 buses, 0.5 to 20 λ" when the values differ."""
+    """"85 buses at 2.5 β", or "12 buses, 0.5 to 20 β" when the values differ."""
     low, high = min(values), max(values)
     if low == high:
-        return f"{count} buses at {format_number(low)} λ"
-    return f"{count} buses, {format_number(low)} to {format_number(high)} λ"
+        return f"{count} buses at {format_number(low)} β"
+    return f"{count} buses, {format_number(low)} to {format_number(high)} β"
 
 
 def find_penalty_groups(record):
@@ -237,6 +248,7 @@ def build_settings_row(folder, path, record, repo_root):
         "boundary": boundary,
         "groups": [name for name in [group_name] + find_penalty_groups(record) if name],
         "lambda": record.get("lambda"),
+        "beta": find_record_beta(record),
         "penalties": describe_penalties(record),
         "shed_mw": summary.get("preemptive_shed_mw"),
         "solver": summary.get("termination_status") or "",      # "" for a run that did not finish
@@ -283,6 +295,7 @@ def build_report_row(folder, path, case_names):
         "boundary": NO_VALUE,
         "groups": [],
         "lambda": None,
+        "beta": None,
         "penalties": NO_VALUE,
         "shed_mw": None,
         "solver": "",
@@ -306,12 +319,12 @@ def add_run_info(row, info):
             row["boundary"] = f"{kind} {name}"
             row["groups"] = [str(name)]
     if info.get("uniform_shedding"):
-        row["penalties"] = f"uniform {format_number(info.get('uniform_penalty_rel'))} λ"
+        row["penalties"] = f"uniform {format_number(info.get('uniform_penalty_rel'))} β"
     elif info.get("shed_penalty_rel") is not None:
         rel = info["shed_penalty_rel"]
         text = ", ".join(format_number(value) for value in rel) if isinstance(rel, list) else format_number(rel)
         scope = f" {info['shed_penalty_scope']}" if info.get("shed_penalty_scope") else ""
-        row["penalties"] = f"{text} λ{scope}"
+        row["penalties"] = f"{text} β{scope}"
     row["shed_mw"] = info.get("preemptive_shed_mw")
     row["security"] = describe_security(info.get("frequency_security"), info.get("voltage_security"))
 
@@ -449,13 +462,15 @@ def build_settings_from_record(record, case, load_buses):
     notes), the notes saying in sentences what could not be carried over.
 
     - The boundary is the target zone or area, or the bus pairs of the target lines.
-    - Penalties are recorded per bus in absolute units: they become bus rows in multiples of λ,
+    - Penalties are recorded per bus in absolute units: they become bus rows in multiples of β,
       for the buses in `load_buses` only. A penalty on a bus without a load changes nothing, and
-      the form offers only buses with a load.
+      the form offers only buses with a load. The default penalty becomes all other loads. A
+      record from before β has its λ as β and the default of then, LEGACY_DEFAULT_PENALTY.
     - Changes a script made to the network (scale_loads!, generator limits) are not recorded.
     """
     run_settings = default_settings()
     lam = record["lambda"]
+    beta = find_record_beta(record)
     notes = []
     run_settings.update({
         "case": case,
@@ -463,6 +478,7 @@ def build_settings_from_record(record, case, load_buses):
         "opf_model": record["opf_model"],
         "flow_model": record["flow_model"],
         "lambda": lam,
+        "beta": beta,
         "frequency_security": bool(record.get("frequency_security")),
         "voltage_security": bool(record.get("voltage_security")),
         "run_dynamic_sim": bool(record.get("run_dynamic_sim")),
@@ -483,12 +499,16 @@ def build_settings_from_record(record, case, load_buses):
 
     penalties = {"uniform": None, "rows": [], "others": None}
     if record.get("uniform_shedding"):
-        penalties["uniform"] = round(record.get("uniform_penalty", 0) / lam, 10)
+        penalties["uniform"] = round(record.get("uniform_penalty", 0) / beta, 10)
     else:
+        default_penalty = record.get("default_penalty")
+        if default_penalty is None:
+            default_penalty = LEGACY_DEFAULT_PENALTY
+        penalties["others"] = clean_number(round(default_penalty / beta, 10))
         left_out = 0
         for bus, value in (record.get("load_shedding_penalties") or {}).items():
             if int(bus) in load_buses:
-                penalties["rows"].append({"kind": "bus", "name": int(bus), "except": False, "times_lambda": round(value / lam, 10)})
+                penalties["rows"].append({"kind": "bus", "name": int(bus), "except": False, "times_beta": round(value / beta, 10)})
             else:
                 left_out += 1
         if left_out:
