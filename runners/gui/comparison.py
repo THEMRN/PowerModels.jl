@@ -246,7 +246,10 @@ def find_voltage_threshold(summary):
 
 
 def calc_voltage_margin(summary):
-    """The voltage margin of a run: the indicator threshold minus the worst indicator; None without voltage security."""
+    """
+    The voltage margin of a run: the indicator threshold minus the worst indicator; None without
+    voltage security, and when its last optimization did not solve (no worst indicator).
+    """
     voltage = summary.get("voltage")
     threshold = find_voltage_threshold(summary)
     if not voltage or threshold is None or voltage.get("worst_indicator") is None:
@@ -381,7 +384,10 @@ def find_voltage_rows(summaries):
             worst.append(None)
             thresholds.append(None)
             continue
-        verdicts.append("verified" if voltage["verified"] else "not verified")
+        verdict = "verified" if voltage["verified"] else "not verified"
+        if voltage["worst_indicator"] is None:
+            verdict += ": the optimization did not solve"
+        verdicts.append(verdict)
         tones.append("" if voltage["verified"] else "bad")
         rounds.append(voltage["rounds"])
         worst.append(voltage["worst_indicator"])
@@ -452,11 +458,13 @@ def find_tradeoff(records, source="simulated"):
     - "voltage": the points of the runs with voltage security, {"run", "tag", "shed_mw",
       "margin", "worst_indicator", "threshold", "verified"}; a run that is not verified with a
       margin above zero has an island that could not be checked (its power flow did not solve);
-    - "no_frequency" and "no_voltage": the names of the runs that have no such margin.
+    - "no_frequency" and "no_voltage": the names of the runs that have no such margin;
+    - "voltage_unsolved": the names of the runs with voltage security whose last optimization did
+      not solve, so their islands were not checked and they have no voltage margin.
     `source` picks the frequency of the dynamic simulation ("simulated") or of the SFR model
     ("predicted"); the voltage margin is always that of the predicted island state.
     """
-    series, voltage_points, no_frequency, no_voltage = {}, [], [], []
+    series, voltage_points, no_frequency, no_voltage, voltage_unsolved = {}, [], [], [], []
     for record in records:
         summary = record["summary"]
         point = {"run": describe_title(record), "tag": describe_subtitle(record), "shed_mw": calc_preemptive_shed(summary)}
@@ -473,7 +481,9 @@ def find_tradeoff(records, source="simulated"):
                 stopped_early=source == "simulated" and is_stopped_early(summary),
             ))
         margin = calc_voltage_margin(summary)
-        if margin is None:
+        if margin is None and summary.get("voltage"):
+            voltage_unsolved.append(point["run"])
+        elif margin is None:
             no_voltage.append(point["run"])
         else:
             voltage_points.append(dict(
@@ -488,6 +498,7 @@ def find_tradeoff(records, source="simulated"):
         "voltage": voltage_points,
         "no_frequency": no_frequency,
         "no_voltage": no_voltage,
+        "voltage_unsolved": voltage_unsolved,
     }
 
 

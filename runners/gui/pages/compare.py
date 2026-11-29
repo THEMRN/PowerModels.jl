@@ -391,8 +391,11 @@ class ComparePage:
                 if tradeoff["voltage"]:
                     ui.echart(build_voltage_chart(tradeoff)).classes("tradeoff-plot")
                 else:
-                    ui.label("No run here has voltage security.").classes("tradeoff-none")
+                    ui.label("No run here has a voltage margin.").classes("tradeoff-none")
                 theme.hint(describe_missing(tradeoff["no_voltage"], "without voltage security"))
+                theme.hint(
+                    describe_missing(tradeoff["voltage_unsolved"], "whose optimization did not solve, so no island was checked")
+                )
                 if any(not point["verified"] for point in tradeoff["voltage"]):
                     theme.hint(NOT_VERIFIED_NOTE)
                 theme.hint(

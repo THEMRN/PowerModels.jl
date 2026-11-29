@@ -205,6 +205,19 @@ def find_shed_table(voltage_round, target=None):
     return columns, rows, []
 
 
+def describe_voltage_result(voltage):
+    """
+    The outcome of a run's voltage check in words: "verified in 2 rounds, worst indicator 0.359",
+    or, when its last optimization did not solve (no worst indicator), "not verified in 2 rounds:
+    the optimization did not solve".
+    """
+    rounds = voltage["rounds"]
+    text = ("verified" if voltage["verified"] else "not verified") + f" in {rounds} round" + ("" if rounds == 1 else "s")
+    if voltage["worst_indicator"] is None:
+        return text + ": the optimization did not solve"
+    return text + f", worst indicator {theme.format_number(voltage['worst_indicator'], 3)}"
+
+
 def describe_round(voltage_round):
     """A round's title line, as the console prints it."""
     text = f"optimization {voltage_round['termination_status']}, indicator threshold {voltage_round['indicator_threshold']}"
@@ -229,14 +242,8 @@ class VoltageDetailsDialog:
     def open(self, record, name):
         """Show the rounds of the run's voltage security check; `name` is how the title names the run ("run 3")."""
         voltage = record["summary"]["voltage"]
-        rounds = voltage["rounds"]
         self.title.text = f"Voltage security of {name}"
-        self.result.text = (
-            ("verified" if voltage["verified"] else "not verified")
-            + f" in {rounds} round"
-            + ("" if rounds == 1 else "s")
-            + f", worst indicator {theme.format_number(voltage['worst_indicator'], 3)}"
-        )
+        self.result.text = describe_voltage_result(voltage)
         target = record["summary"].get("target")  # names the islands; runs kept before it have none
         self.body.clear()
         with self.body:
@@ -252,6 +259,9 @@ class VoltageDetailsDialog:
                 dead_buses = describe_dead_buses(voltage_round, target)
                 if dead_buses:
                     theme.hint(f"· {dead_buses}").tooltip(DEAD_BUSES_TOOLTIP)
+            if not voltage_round.get("solved", True):          # rounds kept before 2026-11-29 have no flag and solved
+                theme.hint("The optimization did not solve, so the islands were not checked and the check stopped here.").classes("bad")
+                return
             failed = describe_failed_islands(voltage_round, target)
             if failed:
                 theme.hint(failed).classes("bad")

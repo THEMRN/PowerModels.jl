@@ -417,9 +417,11 @@ function run_islanding(network_data;
         "frequency_security" => frequency_security,
         "voltage_security" => voltage_security,
     )
-    if voltage_security
-        # distance between the indicator threshold and the worst bus indicator, positive when verified
-        run_info["voltage_margin"] = round(indicator_threshold - result["voltage_security"]["worst_indicator"], digits=4)
+    worst_indicator = voltage_security ? result["voltage_security"]["worst_indicator"] : nothing
+    if worst_indicator !== nothing
+        # distance between the indicator threshold and the worst bus indicator, positive when verified;
+        # none when the last optimization did not solve, since its islands were not checked
+        run_info["voltage_margin"] = round(indicator_threshold - worst_indicator, digits=4)
     end
     if target_zone !== nothing
         run_info["target_zone"] = target_zone

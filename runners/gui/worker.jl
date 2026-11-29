@@ -1075,6 +1075,7 @@ end
 
 "The voltage security results (`result[\"voltage_security\"]`) with each round's details, P and Q in MW and Mvar."
 function calc_voltage_summary(voltage_security, base_mva::Real)
+    worst_indicator = voltage_security["worst_indicator"]
     details = Dict{String,Any}[]
     for round_detail in voltage_security["details"]
         islands = Dict{String,Any}[]
@@ -1084,6 +1085,7 @@ function calc_voltage_summary(voltage_security, base_mva::Real)
         push!(details, Dict{String,Any}(
             "round" => round_detail["round"],
             "termination_status" => round_detail["termination_status"],
+            "solved" => round_detail["solved"],
             "indicator_threshold" => round_detail["indicator_threshold"],
             "indicator_target" => round_detail["indicator_target"],
             "islands" => islands,
@@ -1092,7 +1094,7 @@ function calc_voltage_summary(voltage_security, base_mva::Real)
     return Dict{String,Any}(
         "verified" => voltage_security["verified"],
         "rounds" => voltage_security["rounds"],
-        "worst_indicator" => round_value(voltage_security["worst_indicator"], PU_DIGITS),
+        "worst_indicator" => worst_indicator === nothing ? nothing : round_value(worst_indicator, PU_DIGITS),     # none when the last optimization did not solve
         "details" => details,
     )
 end

@@ -31,7 +31,7 @@ import advanced
 import dynamics
 import theme
 from components.dynamics_view import DynamicsView, find_default_choice
-from components.voltage_details import VoltageDetailsDialog, describe_size, name_islands
+from components.voltage_details import VoltageDetailsDialog, describe_size, describe_voltage_result, name_islands
 
 # ==================== Settings ====================
 TAB_LABELS = {  # tab -> its title, in the order shown
@@ -801,15 +801,8 @@ class ResultsView:
         if voltage is None:
             theme.fact("Voltage", "not checked").classes("muted")
             return
-        rounds = voltage["rounds"]
         theme.fact_label("Voltage")
-        text = (
-            ("verified" if voltage["verified"] else "not verified")
-            + f" in {rounds} round"
-            + ("" if rounds == 1 else "s")
-        )
-        text += f", worst indicator {theme.format_number(voltage['worst_indicator'], 3)}"
-        theme.State("finished" if voltage["verified"] else "failed", text)
+        theme.State("finished" if voltage["verified"] else "failed", describe_voltage_result(voltage))
 
     def _build_generation(self, record):
         summary = record["summary"]
@@ -953,10 +946,10 @@ class ResultsView:
         with ui.element("div").classes("tab-body"):
             with theme.facts().style("width: auto"):
                 theme.fact_label("Voltage")
-                theme.State(
-                    "finished" if voltage["verified"] else "failed",
-                    "verified" if voltage["verified"] else "not verified",
-                )
+                verdict = "verified" if voltage["verified"] else "not verified"
+                if voltage["worst_indicator"] is None:
+                    verdict += ": the optimization did not solve"
+                theme.State("finished" if voltage["verified"] else "failed", verdict)
                 theme.fact("Rounds", str(voltage["rounds"]))
                 theme.fact("Worst indicator", theme.format_number(voltage["worst_indicator"], 3))
                 if voltage["details"]:

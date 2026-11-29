@@ -152,8 +152,10 @@ def describe_result(summary):
     if voltage:
         verified = "verified" if voltage.get("verified") else "not verified"
         worst = voltage.get("worst_indicator")
-        worst_text = NO_VALUE if worst is None else f"{worst:.3f}"
-        facts.append(("Voltage", f"{verified} in {voltage.get('rounds')} rounds, worst indicator {worst_text}"))
+        if worst is None:       # the last optimization did not solve, so its islands were not checked
+            facts.append(("Voltage", f"{verified} in {voltage.get('rounds')} rounds: the optimization did not solve"))
+        else:
+            facts.append(("Voltage", f"{verified} in {voltage.get('rounds')} rounds, worst indicator {worst:.3f}"))
     return facts
 
 

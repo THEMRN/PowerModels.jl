@@ -201,8 +201,11 @@ for job, (first, last) in enumerate(zip(starts, starts[1:]), start=1):
             shown_after = sorted(shown(sheds, row, "Worst indicator after") for row in sheds[1] if row.get("after"))
             check(sorted(f"{float(value):.3f} at bus {bus}" for value, bus in printed_after) == shown_after, f"{where}: indicators after the sheds {printed_after} vs {shown_after}")
         last = voltage["details"][-1]
-        worst = max(row["worst_indicator"] for row in voltage_details.find_checked_islands(last))
-        check(worst == voltage["worst_indicator"], f"{tag}: worst indicator {voltage['worst_indicator']} vs the last round's {worst}")
+        if not last.get("solved", True):        # the last optimization did not solve: no island checked, no worst indicator
+            check(voltage["worst_indicator"] is None and not last["islands"] and not voltage["verified"], f"{tag}: unsolved last round")
+        else:
+            worst = max(row["worst_indicator"] for row in voltage_details.find_checked_islands(last))
+            check(worst == voltage["worst_indicator"], f"{tag}: worst indicator {voltage['worst_indicator']} vs the last round's {worst}")
 
     print(f"{tag}: tabs {results_view.find_tabs(summary)}")
 

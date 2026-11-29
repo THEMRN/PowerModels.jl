@@ -11,7 +11,8 @@
 # (PV -> PQ) and the indicator is computed that way.
 #
 # One round of the loop (solve_voltage_secure_opf):
-#   1. solve the pre-event optimization
+#   1. solve the pre-event optimization; if it does not solve: not verified, stop, since there is
+#      no operating point to check and a shed sized from it would mean nothing
 #   2. solve each island's power flow with the boundary lines removed
 #   3. compute B_j at every load bus; all at or below the threshold: verified, stop
 #   4. otherwise size a shed at the worst bus from ΔB = [T][J]^-1 [ΔP; ΔQ], in pieces that end
@@ -34,6 +35,7 @@
 const INDICATOR_THRESHOLD = 0.4         # B_thr, a bus above it is critical (published 0.35 to 0.5, calibrate per system)
 const INDICATOR_TARGET = 0.35           # a shed is sized to bring the worst bus here, below the threshold (Tuan, Fig. IV.1)
 const MAX_VOLTAGE_ROUNDS = 10           # rounds of the loop between the optimizer and the indicator
+const SOLVED_STATUSES = [JuMP.LOCALLY_SOLVED, JuMP.OPTIMAL]   # an optimization that ends otherwise leaves no operating point to check
 
 # sizing a shed in pieces
 const MIN_SHED_PIECE = 0.01             # pu (system base), so a piece gets past the limit event the last one ended at
@@ -514,10 +516,15 @@ threshold and the target a shed is sized to are `network_data["indicator_thresho
 `activity(step, detail)` is told each part of a round as it starts ("voltage round 2",
 "building the optimization model"), and `before_solve` goes to every `solve_custom_opf`.
 
+A solve that does not end in `SOLVED_STATUSES` ends the loop: the run is not verified, the
+islands are not checked and no shed is sized from that point.
+
 Returns the result of the last solve, with `result["voltage_security"]`: `"verified"`,
-`"rounds"`, the `"worst_indicator"` of the last round, and `"details"`, one entry per round
-(round, optimization status, threshold and target, and each island: `calc_island_voltage` with its worst
-indicator and the `calc_island_shed` sized there, or only its status when it was not checked).
+`"rounds"`, the `"worst_indicator"` of the last round (`nothing` when its optimization did not
+solve), and `"details"`, one entry per round (round, optimization status, whether it solved,
+threshold and target, and each island: `calc_island_voltage` with its worst indicator and the
+`calc_island_shed` sized there, or only its status when it was not checked; no islands when
+the optimization did not solve).
 """
 function solve_voltage_secure_opf(network_data, model_type, optimizer, target_lines; activity=(step, detail) -> nothing, before_solve=nothing)
     base_mva = network_data["baseMVA"]
@@ -544,6 +551,21 @@ function solve_voltage_secure_opf(network_data, model_type, optimizer, target_li
         # 1. solve the pre-event optimization
         activity(step, "building the optimization model")
         result = solve_custom_opf(network_data, model_type, optimizer; before_solve=before_solve)
+        println("---------------------------")
+        println("Voltage viability, round $round: optimization $(result["termination_status"]), indicator threshold $threshold, shed target $target")
+        if !(result["termination_status"] in SOLVED_STATUSES)
+            push!(details, Dict{String,Any}(
+                "round" => round,
+                "termination_status" => string(result["termination_status"]),
+                "solved" => false,
+                "indicator_threshold" => threshold,
+                "indicator_target" => target,
+                "islands" => Dict{String,Any}[],
+            ))
+            result["voltage_security"] = Dict("verified" => false, "rounds" => round, "worst_indicator" => nothing, "details" => details)
+            println("Voltage not verified: the optimization did not solve in round $round, so the islands were not checked")
+            break
+        end
 
         # 2. predict the island states: the solved network with the boundary lines removed
         activity(step, "checking the islands' voltage")
@@ -554,8 +576,6 @@ function solve_voltage_secure_opf(network_data, model_type, optimizer, target_li
         end
         admittance = calc_admittance_matrix(opened_network)
 
-        println("---------------------------")
-        println("Voltage viability, round $round: optimization $(result["termination_status"]), indicator threshold $threshold, shed target $target")
         verified = true
         shed_handed_back = false
         worst_indicator = 0.0
@@ -601,6 +621,7 @@ function solve_voltage_secure_opf(network_data, model_type, optimizer, target_li
         push!(details, Dict{String,Any}(
             "round" => round,
             "termination_status" => string(result["termination_status"]),
+            "solved" => true,
             "indicator_threshold" => threshold,
             "indicator_target" => target,
             "islands" => round_islands,

@@ -450,9 +450,9 @@ A group's name is its record name, or its number when it has no record, as in `c
 - `frequency_simulation`, since 2026-11-21, where the simulated frequency stands: `null` when the simulation was off, otherwise `status` `pending` (the first summary), `not_reported` (PSS®E), `no_record`, or `simulated` with `event_time_s`, `end_time_s` and `stopped_early`.
   - The worker reads `frequency_stats.json`, which `andes_scripts/dynamic.py` writes into the results folder: `event_time`, `end_time`, `stopped_early`, and `buses` (bus number as a string, each with `min_hz`, `min_time`, `max_hz`, `max_time`). The extremes are taken after the trip only, because a case not quite at steady state can swing before it.
 - `voltage`, from `result["voltage_security"]`:
-  - `verified`, `rounds`, `worst_indicator`;
+  - `verified`, `rounds`, `worst_indicator` (`null` since 2026-11-29 when the last optimization did not solve: the loop stops there without checking the islands, and the run has no voltage margin);
   - `details`, one entry per round:
-    - `round`, `termination_status`, `indicator_threshold` and (since 2026-11-28) `indicator_target`;
+    - `round`, `termination_status`, `indicator_threshold` and (since 2026-11-28) `indicator_target`, and (since 2026-11-29) `solved`, false for a round whose optimization did not end LOCALLY_SOLVED or OPTIMAL, which has no `islands`;
     - `islands`, one entry per island. Each has a `status` of `checked`, `no_generator` or `power_flow_failed` and its `bus` and `n_buses`. A checked island also has:
       - `n_with_generation`, `n_holding_voltage`;
       - `at_upper_limit`, `at_lower_limit` (bus numbers);
@@ -2481,8 +2481,8 @@ Test folder added: `savnw_flow_shed_gui_test_colors`.
 - ACTIVSg500 SPARTANB at the defaults gave the same nadir limit as before, 592.4 MW. With 0.25 Hz/s, 0.15 Hz and 59.7 Hz, the RoCoF and QSS limits halved (49.44 → 24.72 MW, 72.75 → 36.38 MW), the nadir limits scaled by 0.3/0.5 (32.03 → 19.22 MW, 592.4 → 355.44 MW), and `limit_hz` was 59.7 Hz (60.3 Hz for the peak of the island that exports).
 - savnw with voltage security at the defaults matched `gui_test_check_volt` (objective 30642.40, worst indicator 0.396, one round). At threshold 0.3 and target 0.25 the sheds were sized towards 0.25, and a target of 0.35 was refused.
 
-*Seen, not changed:* at threshold 0.3 on savnw, rounds 2 and 3 were LOCALLY_INFEASIBLE and the loop still reported "verified", because the indicator is checked on whatever point the solve returned. That was already so before this change.
+*Fixed the next day (2026-11-29), at the user's request:* at threshold 0.3 on savnw, rounds 2 and 3 were LOCALLY_INFEASIBLE and the loop still reported "verified", because the indicator was checked on whatever point the solve returned (round 2 even sized 225 MW of shed from a state at 0.64 pu). Now a round whose optimization does not end LOCALLY_SOLVED or OPTIMAL (`SOLVED_STATUSES` in `voltage.jl`, the statuses the GUI shows as good) ends the loop: the run is not verified, the islands of that round are not checked, no shed is sized from it, `worst_indicator` is `null` and `run_info.json` has no `voltage_margin`. The Summary, the Voltage tab, the details dialog, History and Compare say "the optimization did not solve", and Compare's trade-off leaves the run off the voltage chart and names it under the chart. The same savnw run now stops in round 2, not verified; the defaults run is unchanged (verified in round 1, 0.396). `check_results_tables.py` knows the unsolved round and passed on both logs (221 and 511 checks). Of the 78 finished runs with voltage security in `results/psse`, only that test run had been verified on an unsolved optimization.
 
 - From the form (test instance): the preset "savnw; island on top" loaded without "changed"; a run with 0.25 Hz/s, 0.15 Hz, 59.75 Hz, threshold 0.38 and shed target 0.33 reached the worker with those values (settings file, `limit_hz` 59.75, simulated nadir 59.873 Hz); the Frequency and Voltage tabs showed them; Compare showed both securities with their values beside an older run at the defaults. `check_results_tables.py` passed (511 checks) on the `send_jobs.py` log.
 
-Test folders added: `ACTIVSg500_flow_shed_gui_test_req_default`, `_req_freq`, `savnw_flow_shed_gui_test_req_vdefault`, `_req_volt`, `_req_form`.
+Test folders added: `ACTIVSg500_flow_shed_gui_test_req_default`, `_req_freq`, `savnw_flow_shed_gui_test_req_vdefault`, `_req_volt`, `_req_form`, `_req_unsolved`.
