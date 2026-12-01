@@ -887,8 +887,9 @@ read* or a run of this session on the same case. *Fit* shows the whole network, 
 the mouse controls. The wheel zooms, a drag moves, and a double click shows the whole network.
 
 On the right, #cap[Selection] selects a zone or an area, buses or lines, by clicking them in the
-drawing or by choosing or typing them. Shift and drag selects a box of them, and with Ctrl it
-removes them. The facts under it give the selection's load, generation, shed and boundary, and the
+drawing or by choosing or typing them. With *Buses* or *Lines* chosen at its top, Shift and drag
+selects the buses or lines in a box, and Ctrl with Shift removes them. With *Zone* or *Area*, the
+box selects nothing. The facts under it give the selection's load, generation, shed and boundary, and the
 boundary lines are drawn red and dashed. *Use as target* gives the Run form that boundary, and
 *Set penalty* gives it a penalty row for the selection in multiples of β. Both switch to the *Run*
 page. A right click on a line or a bus adds its bus pair or its number under #cap[Picked], ready to
