@@ -559,7 +559,7 @@ def find_wtvsi_table(stats):
 def find_curve_colors(data, positions, target, picked_buses):
     """
     The colour of each curve, and the key that names them as [(colour, name)]: picked buses one
-    colour each (the first eight group colours, then grey); otherwise the target's inside in the
+    colour each (the group colours in order, then grey); otherwise the target's inside in the
     first group colour and its outside in the second, or every curve in the first without a target.
     """
     if picked_buses:

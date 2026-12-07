@@ -19,6 +19,7 @@ using JuMP
 using JSON3
 using XLSX
 using LinearAlgebra  # matrix solves/inverses for Jacobian sensitivities
+using SHA            # the key a network layout is kept under
 
 include(joinpath(@__DIR__, "network_layout.jl"))    # calc_network_layout, for the Network page
 
@@ -42,6 +43,7 @@ const GROUP_RECORDS = Dict(                       # kind => (network data key of
 const MAX_ERROR_MESSAGE = 2000                    # characters of an error message sent in @@error
 const MW_DIGITS = 2                               # MW, Mvar and % in @@result, as the console prints them
 const LAYOUT_DIGITS = 3                           # positions and radii of the network layout (line lengths)
+const LAYOUT_CODE = replace(read(joinpath(@__DIR__, "network_layout.jl"), String), "\r\n" => "\n")   # the layout's code with LF line ends (git may change them), part of a kept layout's key
 const PU_DIGITS = 3                               # H, K, D, voltages (pu) and voltage indicators in @@result, as the console prints them
 const UFLS_FILE = "ufls_shed.json"                # the UFLS relays' sheds, written by andes_scripts/dynamic.py into the results folder
 const FREQUENCY_FILE = "frequency_stats.json"     # each bus's lowest and highest frequency in the simulation, written there too
@@ -1364,12 +1366,70 @@ function calc_line_flows(network_data, pairs, branch_flows)
 end
 
 """
+The key a layout is kept under, a hash of all that the layout follows from. That is the number
+of buses, the bus pairs, the group of each bus, the layout's code and the worker's rounding. A
+layout kept under another key was made from another network or by other code.
+"""
+function calc_layout_key(bus_count::Integer, edges, is_transformer, group_of_bus)
+    buffer = IOBuffer()
+    print(buffer, LAYOUT_CODE, "\n", LAYOUT_DIGITS, "\n", bus_count, "\n", edges, "\n", is_transformer, "\n", group_of_bus)
+    return bytes2hex(sha256(take!(buffer)))
+end
+
+"""
+The file the layout of a case for a kind of group is kept in. It stands beside the case's RAW
+file and is named `<raw name>_layout_<kind>.json`.
+"""
+function find_layout_file(raw_file::AbstractString, kind::AbstractString)
+    raw_name = first(splitext(basename(raw_file)))
+    return joinpath(dirname(raw_file), "$(raw_name)_layout_$(kind).json")
+end
+
+"""
+The layout kept in `layout_file`, as calc_layout returns it. `nothing` when there is no file,
+when it cannot be read, or when it was kept under another key.
+"""
+function read_layout_file(layout_file::AbstractString, key::AbstractString)
+    isfile(layout_file) || return nothing
+    try
+        kept = JSON3.read(read(layout_file, String), Dict{String,Any})
+        get(kept, "key", nothing) == key || return nothing
+        layout = kept["layout"]
+        # JSON3 reads a whole number such as 27.0 as the integer 27, so positions and radii are made Float64 again
+        layout["x"] = Float64.(layout["x"])
+        layout["y"] = Float64.(layout["y"])
+        for circle in layout["circles"], field in ("x", "y", "radius")
+            circle[field] = Float64(circle[field])
+        end
+        return layout
+    catch
+        return nothing
+    end
+end
+
+"Keep a layout in `layout_file` under its key. A file that cannot be written leaves a warning in the log."
+function write_layout_file(layout_file::AbstractString, key::AbstractString, layout)
+    try
+        open(layout_file, "w") do io
+            JSON3.write(io, Dict{String,Any}("key" => key, "layout" => layout))
+        end
+    catch err
+        println("Warning: the layout was not kept in $layout_file: ", sprint(showerror, err))
+    end
+    return nothing
+end
+
+"""
 The layout of the case for one kind of group (`"zone"`, `"area"`, or `"none"` for no groups), as
 the Network page draws it: `x` and `y` of every bus in the order of the bus numbers (line
 lengths), and the `circles`, one per cluster with its `group` (index), `x`, `y`, `radius` and
 `buses` (how many are laid out in it), with `circle_of_bus` (1 is the first circle).
+
+A layout takes long on a large case, so it is made once and kept beside the case's `raw_file`
+(find_layout_file). It is read from there while the buses, the lines, the groups and the
+layout's code stay the same (calc_layout_key).
 """
-function calc_layout(network_data, pairs, kind::AbstractString)
+function calc_layout(network_data, pairs, kind::AbstractString, raw_file::AbstractString)
     bus_numbers = sort([Int(bus["bus_i"]) for (_, bus) in network_data["bus"]])
     index_of = Dict(number => index for (index, number) in enumerate(bus_numbers))
     group_of_bus = zeros(Int, length(bus_numbers))
@@ -1382,8 +1442,18 @@ function calc_layout(network_data, pairs, kind::AbstractString)
     edges = [(index_of[from], index_of[to]) for (from, to) in drawn]
     is_transformer = [pairs[pair]["transformer"] for pair in drawn]
 
-    layout = calc_network_layout(length(bus_numbers), edges, is_transformer, group_of_bus)
-    return Dict{String,Any}(
+    # the layout kept for this case, when it was made from the same network by the same code
+    key = calc_layout_key(length(bus_numbers), edges, is_transformer, group_of_bus)
+    layout_file = find_layout_file(raw_file, kind)
+    kept_layout = read_layout_file(layout_file, key)
+    if kept_layout !== nothing
+        println("Network layout: read from $layout_file")
+        return kept_layout
+    end
+
+    seconds = @elapsed layout = calc_network_layout(length(bus_numbers), edges, is_transformer, group_of_bus)
+    println("Network layout: made in $(round(seconds, digits=1)) s, kept in $layout_file")
+    new_layout = Dict{String,Any}(
         "x" => round.(layout.x, digits=LAYOUT_DIGITS),
         "y" => round.(layout.y, digits=LAYOUT_DIGITS),
         "circle_of_bus" => layout.cluster_of_bus,
@@ -1395,16 +1465,21 @@ function calc_layout(network_data, pairs, kind::AbstractString)
             "buses" => length(cluster.buses),
         ) for cluster in layout.clusters],
     )
+    write_layout_file(layout_file, key, new_layout)
+    return new_layout
 end
 
-"The layouts of the case: one per kind of group it has more than one of, or `\"none\"` when it has no groups."
-function calc_layouts(network_data, pairs)
+"""
+The layouts of the case: one per kind of group it has more than one of, or `\"none\"` when it has
+no groups. They are kept beside the case's `raw_file` (calc_layout).
+"""
+function calc_layouts(network_data, pairs, raw_file::AbstractString)
     layouts = Dict{String,Any}()
     for kind in GROUP_KINDS
         length(unique(Int(bus[kind]) for (_, bus) in network_data["bus"])) > 1 || continue
-        layouts[kind] = calc_layout(network_data, pairs, kind)
+        layouts[kind] = calc_layout(network_data, pairs, kind, raw_file)
     end
-    isempty(layouts) && (layouts["none"] = calc_layout(network_data, pairs, "none"))
+    isempty(layouts) && (layouts["none"] = calc_layout(network_data, pairs, "none", raw_file))
     return layouts
 end
 
@@ -1412,9 +1487,9 @@ end
 The case as the Network page shows it (gui_plan.md, "Worker protocol"): the buses with their
 name, voltage level, zone and area and the values of calc_bus_values, the lines (one per bus
 pair, with its branch ids and the flow that the case's voltages give), the zones and areas, and
-a layout per kind of group.
+a layout per kind of group, kept beside the case's `raw_file` (calc_layout).
 """
-function calc_network(network_data)
+function calc_network(network_data, raw_file::AbstractString)
     pairs = find_bus_pairs(network_data)
     buses = calc_bus_values(network_data)
     bus_data = Dict(Int(bus["bus_i"]) => bus for (_, bus) in network_data["bus"])
@@ -1446,7 +1521,7 @@ function calc_network(network_data)
         "zones" => calc_group_table(network_data, "zone"),
         "areas" => calc_group_table(network_data, "area"),
         "group_names" => Dict(kind => Dict(string(index) => name for (index, name) in find_group_names(network_data, kind)) for kind in GROUP_KINDS),
-        "layouts" => calc_layouts(network_data, pairs),
+        "layouts" => calc_layouts(network_data, pairs, raw_file),
     )
 end
 
@@ -1485,8 +1560,9 @@ end
 "Reply with the network of a case as the Network page draws it: buses, lines, groups and layouts."
 function handle_network(job)
     case_path = string(job["case"])
-    network_data = find_parsed_case(find_case_files(case_path).raw)
-    reply = calc_network(network_data)
+    raw_file = find_case_files(case_path).raw
+    network_data = find_parsed_case(raw_file)
+    reply = calc_network(network_data, raw_file)
     reply["case"] = case_path
     send_data(job, reply)
 end

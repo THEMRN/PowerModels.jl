@@ -43,7 +43,7 @@ NO_VALUE = "–"
 MARGIN_SOURCES = {"simulated": "simulated_hz", "predicted": "predicted_hz"}     # source -> the island's key in the summary
 SHED_TOLERANCE = 0.005          # MW, a group whose shed is below this in every run is left out of the tables by group
 CURVE_QUANTITIES = {"frequency": "Frequency", "voltage": "Voltage"}     # what the chart of the dynamic response shows
-MAX_CURVE_RUNS = len(GROUP_COLORS)  # runs on that chart, one group colour each (8)
+MAX_CURVE_RUNS = 8  # runs on that chart, one group colour each (the dataviz rules allow eight series)
 
 
 # ==================== The list ====================

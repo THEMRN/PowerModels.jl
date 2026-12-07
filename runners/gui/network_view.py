@@ -7,13 +7,30 @@ the page and `components/network_canvas` draws the `graph` and the `look` built 
 Units are those of the worker: MW, Mvar, and pu for voltages.
 """
 
+import math
+
 from settings import GROUP_KINDS
 
 # ==================== Settings ====================
-# colours of the groups (zones or areas), in this order; the palette of the dataviz rules, checked
-# for colour-blind readers on a white surface. A ninth group and later ones share OTHER_GROUP_COLOR.
-GROUP_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
-OTHER_GROUP_COLOR = "#898781"
+# colours of the groups (zones or areas), in this order. Every two of them pass the dataviz check
+# for maps on a white surface (all pairs: ΔE at least 15 for normal vision, 8 for colour-blind
+# readers), and each next one is the furthest from those before it, so the first few, all a case
+# with few groups uses, are far apart. A case with more groups uses them again (find_group_colors).
+GROUP_COLORS = [
+    "#2a78d6",  # blue
+    "#eda100",  # yellow
+    "#964101",  # brown
+    "#fb659d",  # pink
+    "#7c219a",  # purple
+    "#ac88fe",  # lavender
+    "#029d50",  # green
+    "#e15e12",  # orange
+    "#02aec6",  # cyan
+    "#9a6092",  # mauve
+    "#016c4b",  # dark green
+]
+OTHER_GROUP_COLOR = "#898781"  # a series past the group colours on a chart (Compare, Dynamics); no group gets it
+NEAR_CIRCLES = 1.0  # two circles are neighbours when the gap between them is less than this times the sum of their radii
 GEN_SHADE = 0.25  # a bus with a generator, coloured by its group: its group's colour this much of the way to DARK_COLOR
 DARK_COLOR = "#1b212c"  # what colours are darkened towards (group names, buses with a generator)
 PLAIN_BUS_COLOR = "#6f7b8f"  # a bus when no colour says anything (a case without groups)
@@ -116,17 +133,50 @@ class Network:
         return {bus["bus"] for bus in self.buses if bus[kind] == index}
 
 
+def find_neighbor_groups(network, kind):
+    """
+    The groups next to each group in the layout: {index: set of indices}. Two groups are neighbours
+    when a circle of one is near a circle of the other (a gap less than NEAR_CIRCLES times the sum
+    of their radii), or when a bus of one stands in a circle of the other (a stray).
+    """
+    layout = network.find_layout(kind)
+    circles = layout["circles"]
+    neighbors = {index: set() for index, _, _ in network.find_groups(kind)}
+    for place, circle in enumerate(circles):
+        for other in circles[place + 1 :]:
+            if other["group"] == circle["group"]:
+                continue
+            gap = math.hypot(other["x"] - circle["x"], other["y"] - circle["y"]) - circle["radius"] - other["radius"]
+            if gap < NEAR_CIRCLES * (circle["radius"] + other["radius"]):
+                neighbors[circle["group"]].add(other["group"])
+                neighbors[other["group"]].add(circle["group"])
+    for place, bus in enumerate(network.buses):
+        circle_group = circles[layout["circle_of_bus"][place] - 1]["group"]
+        if bus[kind] != circle_group:
+            neighbors[bus[kind]].add(circle_group)
+            neighbors[circle_group].add(bus[kind])
+    return neighbors
+
+
 def find_group_colors(network, kind):
     """
-    Colour of each group of a kind: {index: colour}. The colours go to the groups in the order of
-    their numbers; with more groups than colours, the largest groups get them and the others share
-    OTHER_GROUP_COLOR. A group keeps its colour whatever is selected or shown.
+    Colour of each group of a kind: {index: colour}. A case with n groups uses the first n colours
+    of GROUP_COLORS (all of them when it has more). The groups take them in the order of their
+    numbers, each the least used colour that none of its neighbours (find_neighbor_groups) has, the
+    first in GROUP_COLORS among equals. So with more groups than colours a colour comes again, but
+    not on two neighbours while another one is free. A group keeps its colour whatever is selected
+    or shown.
     """
-    groups = network.find_groups(kind)
-    with_color = sorted(sorted(groups, key=lambda group: (-group[2], group[0]))[: len(GROUP_COLORS)])
-    colors = {index: OTHER_GROUP_COLOR for index, _, _ in groups}
-    for place, (index, _, _) in enumerate(with_color):
-        colors[index] = GROUP_COLORS[place]
+    neighbors = find_neighbor_groups(network, kind)
+    usable = GROUP_COLORS[: min(len(neighbors), len(GROUP_COLORS))]
+    uses = {color: 0 for color in usable}
+    colors = {}
+    for index, _, _ in network.find_groups(kind):
+        taken = {colors[other] for other in neighbors[index] if other in colors}
+        free = [color for color in usable if color not in taken] or usable
+        color = min(free, key=lambda color: uses[color])  # min keeps the first of equals
+        colors[index] = color
+        uses[color] += 1
     return colors
 
 

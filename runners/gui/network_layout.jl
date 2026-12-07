@@ -22,6 +22,10 @@
 #
 # The functions take plain arrays (buses are 1..bus_count) and nothing from PowerModels, and the
 # result is the same every time for the same input. Lengths are in line lengths.
+#
+# Most of the time of a large case goes into step 3. Each of its passes looks at every two buses
+# that are not leaves, and the distance between every two of them is kept, so its time and its
+# memory grow with the square of their number.
 
 using LinearAlgebra
 
@@ -289,13 +293,18 @@ distance matrix. A tiny offset per bus keeps two buses from starting on the same
 """
 function calc_start_positions(distances)
     bus_count = size(distances, 1)
-    squared = distances .^ 2
-    row_mean = sum(squared, dims=2) ./ bus_count
-    centered = -0.5 .* (squared .- row_mean .- row_mean' .+ sum(squared) / bus_count^2)
-    decomposition = eigen(Symmetric(centered))
+    centered = distances .^ 2                              # the squared distances, centered in place to keep one matrix, not three
+    row_mean = sum(centered, dims=2) ./ bus_count
+    all_mean = sum(centered) / bus_count^2
+    for b in 1:bus_count, a in 1:bus_count
+        centered[a, b] = -0.5 * (centered[a, b] - row_mean[a] - row_mean[b] + all_mean)
+    end
+    # only the two largest eigenvalues are used, and all of them take several times as long on a large case
+    decomposition = eigen!(Symmetric(centered), max(1, bus_count - 1):bus_count)
+    found = length(decomposition.values)
     positions = zeros(2, bus_count)
     for axis in 1:2
-        index = bus_count + 1 - axis                       # eigenvalues are sorted ascending
+        index = found + 1 - axis                           # eigenvalues are sorted ascending
         index >= 1 || continue
         vector = decomposition.vectors[:, index]
         vector[argmax(abs.(vector))] < 0 && (vector = -vector)    # the sign is arbitrary: fix it
@@ -308,33 +317,52 @@ function calc_start_positions(distances)
     return positions
 end
 
+"1/distance between every two buses, as a matrix, and 0 for a bus and itself. improve_stress! reads it."
+function calc_nearness(distances)
+    nearness = 1.0 ./ distances
+    for bus in axes(nearness, 1)
+        nearness[bus, bus] = 0.0
+    end
+    return nearness
+end
+
 """
 Stress majorization, in place: each pass moves every bus to the place its distances to all the
-others ask for, with the weight 1/distance² so that near buses count most.
+others ask for, with the weight 1/distance² so that near buses count most. `nearness` is
+1/distance (calc_nearness).
+
+Another bus asks for the place `other + distance * (bus - other) / gap`, where `gap` is how far
+apart the two are now. With the weight that is `nearness * (nearness * other + (bus - other) / gap)`.
+The inner loop is written that way, over all buses with no exception (a bus has nearness 0 to
+itself) and on x and y as two vectors. The processor then takes several buses at once. A large
+case spends its time here, with bus_count² steps in every pass.
 """
-function improve_stress!(positions, distances; sweeps::Integer=STRESS_SWEEPS)
+function improve_stress!(positions, nearness; sweeps::Integer=STRESS_SWEEPS)
     bus_count = size(positions, 2)
-    for _ in 1:sweeps
-        for bus in 1:bus_count
-            weight_sum = 0.0
-            x_sum = 0.0
-            y_sum = 0.0
-            for other in 1:bus_count
-                other == bus && continue
-                distance = distances[other, bus]
-                weight = 1.0 / (distance * distance)
-                dx = positions[1, bus] - positions[1, other]
-                dy = positions[2, bus] - positions[2, other]
-                gap = max(sqrt(dx * dx + dy * dy), 1e-9)
-                x_sum += weight * (positions[1, other] + distance * dx / gap)
-                y_sum += weight * (positions[2, other] + distance * dy / gap)
-                weight_sum += weight
-            end
-            weight_sum > 0 || continue
-            positions[1, bus] = x_sum / weight_sum
-            positions[2, bus] = y_sum / weight_sum
+    size(nearness) == (bus_count, bus_count) || error("improve_stress!: $(bus_count) buses, but nearness is $(size(nearness))")
+    xs = positions[1, :]
+    ys = positions[2, :]
+    weight_sums = vec(sum(abs2, nearness, dims=1))
+    for _ in 1:sweeps, bus in 1:bus_count
+        weight_sums[bus] > 0 || continue
+        x = xs[bus]
+        y = ys[bus]
+        x_sum = 0.0
+        y_sum = 0.0
+        @inbounds @simd for other in 1:bus_count
+            near = nearness[other, bus]
+            dx = x - xs[other]
+            dy = y - ys[other]
+            gap = sqrt(dx * dx + dy * dy)
+            per_gap = 1.0 / ifelse(gap > 1e-9, gap, 1e-9)
+            x_sum += near * (near * xs[other] + dx * per_gap)
+            y_sum += near * (near * ys[other] + dy * per_gap)
         end
+        xs[bus] = x_sum / weight_sums[bus]
+        ys[bus] = y_sum / weight_sums[bus]
     end
+    positions[1, :] = xs
+    positions[2, :] = ys
     return positions
 end
 
@@ -455,6 +483,7 @@ function calc_circle_centers(first_centers, radii, edges, cluster_of_bus)
     line_counts = [lines_between[pair] for pair in cluster_edges]
     lengths = [radii[a] + radii[b] + DISC_GAP for (a, b) in cluster_edges]
     distances = calc_distances(find_neighbors(cluster_count, cluster_edges), lengths)
+    nearness = calc_nearness(distances)
 
     # the first start: the first centres, brought to the size the circles need
     start = first_centers .- sum(first_centers, dims=2) ./ cluster_count
@@ -470,7 +499,7 @@ function calc_circle_centers(first_centers, radii, edges, cluster_of_bus)
     spread = sum(radii)
     for attempt in 0:(cluster_count > 2 ? ARRANGEMENTS : 0)
         centers = attempt == 0 ? copy(start) : [spread * (roll!(dice) - 0.5) for _ in 1:2, _ in 1:cluster_count]
-        improve_stress!(centers, distances)
+        improve_stress!(centers, nearness)
         separate_circles!(centers, radii)
         cost = calc_arrangement_cost(centers, radii, cluster_edges, line_counts)
         if cost < best_cost - 1e-9
@@ -629,12 +658,63 @@ end
 
 
 # ==================== Uncrossing ====================
-"Number of lines that the lines of `bus` would cross with the bus at (x, y)."
-function count_crossings(bus::Integer, x::Real, y::Real, positions, neighbors, edges)
+"""
+The box (left, right, bottom, top) around the `places` a bus is tried at, the bus itself and its
+neighbors, widened by BUS_GAP. Wherever the bus is tried, its lines stay inside the box. So only
+a line that reaches into the box can cross one of them, and only a bus inside the box can be
+nearer to a place than BUS_GAP.
+"""
+function calc_uncross_box(places, bus::Integer, positions, neighbors)
+    left = right = positions[1, bus]
+    bottom = top = positions[2, bus]
+    for (x, y) in places
+        left, right = min(left, x), max(right, x)
+        bottom, top = min(bottom, y), max(top, y)
+    end
+    for (other, _) in neighbors[bus]
+        left, right = min(left, positions[1, other]), max(right, positions[1, other])
+        bottom, top = min(bottom, positions[2, other]), max(top, positions[2, other])
+    end
+    return left - BUS_GAP, right + BUS_GAP, bottom - BUS_GAP, top + BUS_GAP
+end
+
+"Fill `near_lines` with the indices of the lines that reach into the box."
+function find_lines_in_box!(near_lines, box, positions, edges)
+    left, right, bottom, top = box
+    empty!(near_lines)
+    for (index, (a, b)) in enumerate(edges)
+        max(positions[1, a], positions[1, b]) >= left || continue
+        min(positions[1, a], positions[1, b]) <= right || continue
+        max(positions[2, a], positions[2, b]) >= bottom || continue
+        min(positions[2, a], positions[2, b]) <= top || continue
+        push!(near_lines, index)
+    end
+    return near_lines
+end
+
+"Fill `near_buses` with the buses of `cluster_members` inside the box, `bus` itself left out."
+function find_buses_in_box!(near_buses, box, positions, cluster_members, bus::Integer)
+    left, right, bottom, top = box
+    empty!(near_buses)
+    for other in cluster_members
+        other == bus && continue
+        left <= positions[1, other] <= right || continue
+        bottom <= positions[2, other] <= top || continue
+        push!(near_buses, other)
+    end
+    return near_buses
+end
+
+"""
+Number of lines that the lines of `bus` would cross with the bus at (x, y). Only the lines
+`near_lines` (indices) are looked at, those of find_lines_in_box! for the places of the bus.
+"""
+function count_crossings(bus::Integer, x::Real, y::Real, positions, neighbors, edges, near_lines)
     count = 0
     for (other, _) in neighbors[bus]
         other_end = (positions[1, other], positions[2, other])
-        for (a, b) in edges
+        for index in near_lines
+            a, b = edges[index]
             (a == bus || b == bus || a == other || b == other) && continue
             is_crossing((x, y), other_end, (positions[1, a], positions[2, a]), (positions[1, b], positions[2, b])) && (count += 1)
         end
@@ -648,18 +728,23 @@ middle of its neighbours and at places around itself (UNCROSS_STEPS away, in UNC
 directions). It moves to the place where the fewest lines cross, when those are fewer than now,
 the place is inside its circle and no other bus of its cluster is nearer than BUS_GAP. Every
 move takes crossings away, so the passes end, at the latest after UNCROSS_SWEEPS.
+
+For each bus, the lines and the buses near its places are found first (calc_uncross_box), and
+the places are checked against those only. That finds what checking against the whole network
+finds, in a small part of the time on a large case.
 """
 function reduce_crossings!(positions, members, centers, radii, edges, cluster_of_bus)
     neighbors = find_neighbors(size(positions, 2), edges)
+    places = Tuple{Float64,Float64}[]
+    near_lines = Int[]
+    near_buses = Int[]
     for _ in 1:UNCROSS_SWEEPS
         moved = false
         for cluster in eachindex(members), bus in members[cluster]
             isempty(neighbors[bus]) && continue
-            fewest = count_crossings(bus, positions[1, bus], positions[2, bus], positions, neighbors, edges)
-            fewest == 0 && continue
 
             # the places to try: the middle of the neighbours, then around the bus
-            places = Tuple{Float64,Float64}[]
+            empty!(places)
             middle_x = sum(positions[1, other] for (other, _) in neighbors[bus]) / length(neighbors[bus])
             middle_y = sum(positions[2, other] for (other, _) in neighbors[bus]) / length(neighbors[bus])
             push!(places, (middle_x, middle_y))
@@ -669,12 +754,18 @@ function reduce_crossings!(positions, members, centers, radii, edges, cluster_of
                 push!(places, (positions[1, bus] + step * cos(angle), positions[2, bus] + step * sin(angle)))
             end
 
+            box = calc_uncross_box(places, bus, positions, neighbors)
+            find_lines_in_box!(near_lines, box, positions, edges)
+            fewest = count_crossings(bus, positions[1, bus], positions[2, bus], positions, neighbors, edges, near_lines)
+            fewest == 0 && continue
+            find_buses_in_box!(near_buses, box, positions, members[cluster], bus)
+
             best = nothing
             room = radii[cluster] - DISC_MARGIN
             for (x, y) in places
                 hypot(x - centers[1, cluster], y - centers[2, cluster]) <= room || continue
-                any(other != bus && hypot(x - positions[1, other], y - positions[2, other]) < BUS_GAP for other in members[cluster]) && continue
-                crossings = count_crossings(bus, x, y, positions, neighbors, edges)
+                any(hypot(x - positions[1, other], y - positions[2, other]) < BUS_GAP for other in near_buses) && continue
+                crossings = count_crossings(bus, x, y, positions, neighbors, edges, near_lines)
                 if crossings < fewest
                     best, fewest = (x, y), crossings
                 end
@@ -733,7 +824,7 @@ function calc_network_layout(bus_count::Integer, edges, is_transformer, group_of
     if length(inner) > 1
         distances = calc_distances(inner_neighbors, lengths)
         positions = calc_start_positions(distances)
-        improve_stress!(positions, distances)
+        improve_stress!(positions, calc_nearness(distances))
     end
 
     # the circles: an area that follows the number of buses, arranged as the clusters are in the first positions

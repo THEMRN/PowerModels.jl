@@ -169,7 +169,7 @@ Decision 14. The look lives in `theme.py` and `theme.css` and nowhere else, so e
 - **A choice of two or three** is a `ui.toggle` (drawn as a segmented control); more options are a `ui.select`.
 - **Rows to edit** (a list the user adds to and removes from) are a `components/row_list.RowList`.
 - **A dialog that changes something** edits a copy and ends with a row of the class `dialog-foot`: what clears on the left, then Cancel and the dialog's own primary button. A click beside it does not close it (`no-backdrop-dismiss`). Its problems show above that row, in the class `problems`.
-- **Colours that show data** (the Network page) are in `network_view.py`, not in the stylesheet, and follow three rules. Groups get the eight colours of `GROUP_COLORS` in a fixed order, a ninth group and later ones share one grey, and a group is always named as well (on its circle, in the legend, in the tooltip). A bus with a generator (a square) has its group's colour a shade darker (`GEN_SHADE` of the way to `DARK_COLOR`), to stand apart from the group's other buses. An amount is one hue from light to dark. A value around a middle (a voltage around 1 pu) is two hues with grey in the middle. What is selected is marked by shape (a ring, a dashed line with a white edge), because the colours are already taken.
+- **Colours that show data** (the Network page) are in `network_view.py`, not in the stylesheet, and follow three rules. Groups get the eleven colours of `GROUP_COLORS`, every two of them far apart and the first few furthest apart, so a case with few groups uses only those. A case with more groups uses them again, never on two neighbouring circles (`find_group_colors`). A group is always named as well (on its circle, in the legend, in the tooltip). A bus with a generator (a square) has its group's colour a shade darker (`GEN_SHADE` of the way to `DARK_COLOR`), to stand apart from the group's other buses. An amount is one hue from light to dark. A value around a middle (a voltage around 1 pu) is two hues with grey in the middle. What is selected is marked by shape (a ring, a dashed line with a white edge), because the colours are already taken.
 - **Class names:** before adding a class to `theme.css`, check that Quasar and Tailwind do not use the name (`inline`, `row` and `dimmed` are taken).
 - **Anything that waits shows it, and says for what.** Julia answers one job at a time, so a question can wait for a whole run.
   - **A part of a page that waits** (a drawing, a table) gets a `theme.Cover` with a sentence saying what it waits for: Julia starting, run N to end, or the read itself.
@@ -236,7 +236,7 @@ The case as the Network page draws it. Values are in MW, Mvar and pu, rounded as
   - `ids`, the branch ids of every circuit between the two buses, in service or not; `in_service`, how many are; `transformer`, true when all are transformers;
   - `p_mw` and `q_mvar`, the power that enters the pair's circuits at `from`, and `p_to_mw` and `q_to_mvar`, the power that enters at `to`. The case's values come from its own voltages (`calc_branch_flow_ac`), so they are a power flow only if the RAW holds a solved case.
 - `zones` and `areas`, as in `case_info`; `group_names`, `{"zone": {"<number>": name}, "area": {...}}` for every record.
-- `layouts`, one per kind of group the case has more than one of (`"zone"`, `"area"`), or `"none"` alone for a case without groups. Each has `x` and `y` for the buses in their order (line lengths), `circles` (`group`, `x`, `y`, `radius`, `buses`) and `circle_of_bus` (1 is the first circle). `network_layout.jl` makes them; the same case gives the same layout every time.
+- `layouts`, one per kind of group the case has more than one of (`"zone"`, `"area"`), or `"none"` alone for a case without groups. Each has `x` and `y` for the buses in their order (line lengths), `circles` (`group`, `x`, `y`, `radius`, `buses`) and `circle_of_bus` (1 is the first circle). `network_layout.jl` makes them, and the same case gives the same layout every time. Since 2026-12-07 the worker keeps each one beside the case's RAW file as `<raw name>_layout_<kind>.json` and reads it from there while the network and the layout's code stay the same.
 
 ### Stages
 
@@ -2505,3 +2505,63 @@ Test folders added: `ACTIVSg500_flow_shed_gui_test_req_default`, `_req_freq`, `s
 - Test instance on 8092: the defaults, uniform, a preset, the Batch dialog with β 500 and 1000 (two runs, tags `beta500` and `beta1000`), Load into Run of an older GUI run (4 × β, others 0.5) and of the script run above (85 bus rows at 2.5, others 20), and the dimming in `opf_shed`.
 
 Test folders added: `ACTIVSg500_flow_shed_gui_test_beta_legacy`, `_beta_500`, `_beta_1000`, `_beta_script`, `_beta_allbut`, `savnw_flow_shed_gui_test_beta_lightco`, `_beta_uniform`.
+
+**Network layout made faster (2026-12-07), at the user's request:** "the gui is taking so much time placing a 7k bus system on the network tab. any way to optimize this?"
+
+*Where the time went.* Texas7k has 6717 buses, 5713 without the leaves, in 9 circles. `calc_network_layout` took 125 s on it, and that is nearly all of the `network` job. Reading the case takes 0.9 s once Julia is warm and the rest 0.5 s. The first positions took 64 s (20 s for their start, 44 s for the 300 passes) and the uncrossing 40 s.
+
+*What changed,* in `network_layout.jl` only. The steps, the settings and the `network` reply are as they were.
+- **Uncrossing.** For each bus, `reduce_crossings!` first finds the lines and the buses near the places it tries (`calc_uncross_box`). It checks the places against those. Before, every place was checked against every line of the case. The result is the same. 40 s became 3 s.
+- **The start of the first positions.** `calc_start_positions` asks for the two largest eigenvalues only and centers its matrix in place. 20 s became 9 s, and the peak memory fell from 1.9 GB to 0.9 GB.
+- **The passes of the first positions.** `improve_stress!` reads 1/distance (`calc_nearness`) and works on x and y as two vectors. The processor then takes several buses at once. 44 s became 13 s.
+
+*Times* of `calc_network_layout` with Julia warm, measured on the graph of each case without the worker:
+
+| Case | Buses | Before | After |
+|---|---|---|---|
+| ACTIVSg500, by zone | 500 | 0.18 s | 0.07 s |
+| ACTIVSg2000, by zone | 2000 | 9.4 s | 2.3 s |
+| ACTIVSg2000, by area | 2000 | 9.1 s | 2.1 s |
+| Texas7k | 6717 | 125 s | 31 s |
+| ACTIVSg10k | 10000 | not run | 44 s |
+
+In the worker (`send_jobs.py`) the `network` job of Texas7k took 37 s. The old layout was not timed there.
+
+*The picture.*
+- **The uncrossing change alone** gives the old positions to the last digit on every case up to 2000 buses.
+- **The other two** change numbers in about the 13th digit, and the later steps amplify that. savnw (by zone and by area) and IEEE39 are identical. ACTIVSg200 and Hawaii40 moved by 0.006 line lengths at most. In ACTIVSg500, 23 of the 500 buses moved by more than 0.01. Seven of them moved by more than 0.5 (1.4 at most), six of these at one place in one circle. One bus of AU14GenModel moved by one line length. The ring of case9 is turned. In the large cases the circles are where they were and single buses stand elsewhere.
+- **Crossings** are the same on savnw (0 by zone, 1 by area), IEEE39 (0), case9 (0), Hawaii40 (8) and ACTIVSg200 (26). AU14GenModel went from 3 to 4 and ACTIVSg500 from 128 to 127. ACTIVSg2000 went from 2092 to 2071 by zone and from 2195 to 2183 by area. Texas7k went from 8166 to 8102. On every case no two circles overlap and no bus is outside its circle.
+- **The same case still gives the same layout every time** on one machine. Another processor may round differently, and single buses of a large case then stand elsewhere.
+
+*Tried and left out:* ending the passes once the buses stop moving. They do not stop. After 300 passes the largest move in a pass is still 0.03 line lengths on Texas7k and 0.004 on ACTIVSg500.
+
+*Kept beside the RAW file,* so a case is laid out once. The user asked for the place: "for each case add it to its folder (next to raw)". This part is in `worker.jl` only.
+- **The file.** `calc_layout` writes each layout it makes into the case's folder as `<raw name>_layout_<kind>.json` (`find_layout_file`). There is one file per kind of group (`zone`, `area`, or `none`). Later requests read it, in this Julia or the next. `cases/` is git-ignored, so git does not see the files.
+- **The key.** The file holds a key beside the layout (`calc_layout_key`). It is a SHA-256 hash of the number of buses, the bus pairs, the transformer flags, the group of each bus, the text of `network_layout.jl` and `LAYOUT_DIGITS`. A file under another key is not used. So a changed network makes the layout again and replaces the file. Any edit of `network_layout.jl` does too, even of a comment. The key does not cover the fields `calc_layout` writes into the file. A change of those fields needs a new part in the key, or the files deleted.
+- **A file that fails.** A file that cannot be read is made again. A folder that cannot be written leaves a warning in Julia's output, and the layout is still sent. Deleting a file is safe.
+- **Checked with `send_jobs.py`.**
+  - savnw, ACTIVSg500, ACTIVSg2000 and case9 were each asked for twice in one worker. The first request made the files and the second read them. The two replies are equal in every value and type. Only a zero written as -0.0 comes back as 0.0.
+  - A second worker read all six files. Before it started, one file was cut in half and one was given another key and a wrong position. Both were made again, and the replies were the first worker's.
+  - Texas7k made its layout in 47 s that time, with little memory free, and kept it in 111 KB. In a new Julia the first request then took 10 s, where it took 62 s without the file. That time is reading the RAW file and compiling. A second request in the same Julia took 0.4 s.
+- **Checked on the page** with a test instance on port 8093 and a headless browser. The page first showed ACTIVSg500, the form's case. Texas7k then took 2.2 s from choosing the case to the picture, and 0.4 s the second time in the session. A zoom or a mouse move redraws its 6717 buses in about 0.1 s. So with the file there, the page adds little to Julia's time.
+
+*Not done.* The first positions are still 22 s of the 31 s on Texas7k, and their time and memory grow with the square of the number of buses. By that scaling ACTIVSg25k (about 15900 buses without the leaves) would take about five minutes and 4 GB (not run). Two ways further were found and not built. One runs the passes in 32-bit numbers (13 s to 5 s on Texas7k in a test of the passes alone, with the whole layout not tried). One is a coarser first step for large cases. Both now matter only the first time a case is opened.
+
+Julia reads `network_layout.jl` and `worker.jl` when it starts, and the app keeps a case's network for the session. So the change shows after Restart Julia and the Network page's refresh button.
+
+**Group colours for many groups (2026-12-07), at the user's request:** "why most of the zones are gray", then "fix it. if you are adding more colors, make sure that if we have few zones (few colors are used) the very close colors are not used together".
+
+*What was wrong.* `GROUP_COLORS` had eight colours. The eight largest groups got them and every other group was grey, so 20 of the 28 zones of ACTIVSg2000 were grey. The eight had been checked as neighbours in a fixed order, as on a line chart. On a map any two can meet, and there orange and red were only ΔE 7.1 apart and blue and violet 10.5, under the floor of 15.
+
+*What changed,* in `network_view.py`:
+- **Eleven colours** instead of eight. Every two of them pass the dataviz check for maps: ΔE 15.4 at least for normal vision and 8.2 for colour-blind readers (`validate_palette.js --pairs all`). They come from a search in OKLCH inside the dataviz lightness band and above its chroma floor. Blue is first, and each next colour is the one furthest from those before it. A case with n groups uses only the first n. The first three are at least ΔE 29 apart, and the first five at least 21.
+- **Neighbours never share a colour.** `find_neighbor_groups` calls two groups neighbours when their circles are closer than the sum of their radii (`NEAR_CIRCLES`), or when a stray of one stands in the other's circle. `find_group_colors` gives each group, in the order of their numbers, the least used colour that no neighbour has. No group is grey any more.
+- Four of the colours (yellow, pink, lavender, cyan) are under 3:1 against white, as yellow was before. The dataviz rules then ask for names beside the colour, and every group is named on its circle and in the legend.
+
+*Other pages.* Compare and Dynamics take their series colours from the same list, so they changed too, and the first colours used together are further apart. Compare with four runs had orange beside yellow. A target's inside and outside on the Dynamics chart are now blue and yellow (blue and orange before). Compare still draws eight runs at most: `MAX_CURVE_RUNS` is now 8 itself, not the length of the list.
+
+*Checked* on layouts made by `network_layout.jl` and coloured by `find_group_colors`, drawn outside the app. ACTIVSg2000's 28 zones use all eleven colours, and no two neighbours share one. Its 8 areas, ACTIVSg500's 6 zones and savnw's 4 use the first 8, 6 and 4. Not looked at in the app itself.
+
+*A known closeness.* A bus with a generator has its group's colour darkened (`GEN_SHADE`). The darkened green is ΔE 6.1 from the dark green, the eleventh colour, which only a case with eleven groups or more uses. The square shape still tells them apart.
+
+The app reads `network_view.py` when it starts, so this change shows after the app is started again.
