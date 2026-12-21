@@ -19,7 +19,7 @@ zone.
 Not modelled by ANDES (approximated when reading the dyr): GENSAL is approximated by GENROU and
 SCRX by SEXS with default parameters. Generator frequency relays (FRQTPAT) and UFLS relays (LDSHBL)
 are our own ANDES models, in models/. ANDES's HYGOV is corrected to the PSS®E block diagram after
-setup (correct_hygov).
+setup (correct_hygov), and so are three exciters (correct_esdc1a, correct_exac2, correct_esst4b).
 
 Run `andes prepare` and then `python prepare_models.py` once after installing or upgrading ANDES;
 they generate the model code.
@@ -58,6 +58,7 @@ NO_HTML_FLAG = "--no-html"  # on the command line: write no HTML report (and so 
 NOMINAL_FREQUENCY = 60.0  # Hz, the FREQ channels are deviations from it in pu (report.py's base_freq)
 
 
+# Andes correction functions:
 def correct_hygov(ss):
     """
     Put ANDES 2.0's HYGOV back on the PSS®E block diagram. It keeps gate and flow on the system
@@ -74,6 +75,56 @@ def correct_hygov(ss):
     hygov.Tw.v[:] = hygov.Tw.vin / machine_share
     hygov.Dt.v[:] = hygov.Dt.vin
     print(f"-- HYGOV corrected on {hygov.n} units.")
+
+
+def correct_esdc1a(ss):
+    """
+    Point ANDES 2.0's ESDC1A amplifier limiter at the model's own limits. ESDC1A replaces VRU and
+    VRL after its limiter LA (and LA.lim inside it) took the old ones, so LA reads limits that are
+    never computed and the dynamic initialization crashes. Call after ss.setup(). Recheck this
+    when upgrading ANDES.
+    """
+    esdc1a = ss.ESDC1A
+    if esdc1a.n == 0:
+        return
+    esdc1a.LA.upper = esdc1a.LA.lim.upper = esdc1a.VRU
+    esdc1a.LA.lower = esdc1a.LA.lim.lower = esdc1a.VRL
+    print(f"-- ESDC1A corrected on {esdc1a.n} units.")
+
+
+def correct_exac2(ss):
+    """
+    Put ANDES 2.0's EXAC2 back on its block diagram at initialization. It moves its amplifier
+    limiter LA to VAMAX and VAMIN but not the limiter inside it (LA.lim), and starts vref with KL
+    where the diagram has KH, so the exciter does not start at steady state. Call after
+    ss.setup(). Recheck this when upgrading ANDES.
+    """
+    exac2 = ss.EXAC2
+    if exac2.n == 0:
+        return
+    exac2.LA.lim.upper = exac2.VAMAX
+    exac2.LA.lim.lower = exac2.VAMIN
+
+    # at steady state VR = VFE, so VHA = VFE/KB and VA = VFE/KB + KH*VFE (pu)
+    def calc_exac2_vref(KA, KB, KL, VFE, v):  # arguments as ANDES calls it, KL unused
+        return (VFE / KB + exac2.KH.v * VFE) / KA + v
+
+    exac2.calls.ia["vref"] = calc_exac2_vref
+    print(f"-- EXAC2 corrected on {exac2.n} units.")
+
+
+def correct_esst4b(ss):
+    """
+    Hold ANDES 2.0's ESST4B rectifier supply VB at VBMAX at initialization, as its block diagram
+    does. When the supply VE*FEX is above VBMAX, ANDES raises VBMAX after PI2 was started from the
+    capped VB, so the two disagree and the exciter does not start at steady state. Call after
+    ss.setup(). Recheck this when upgrading ANDES.
+    """
+    esst4b = ss.ESST4B
+    if esst4b.n == 0:
+        return
+    esst4b.VB.lim.allow_adjust = False
+    print(f"-- ESST4B corrected on {esst4b.n} units.")
 
 
 def read_raw_block(raw_file, block_name):
@@ -377,6 +428,9 @@ if run_dynamics:
 
 ss.setup()
 correct_hygov(ss)
+correct_esdc1a(ss)
+correct_exac2(ss)
+correct_esst4b(ss)
 
 # ==================== Power flow ====================
 # check mismatch for all buses before solving power flow (at the RAW voltages)
