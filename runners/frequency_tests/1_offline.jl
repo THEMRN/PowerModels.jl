@@ -93,6 +93,7 @@ function calc_island_params_by_hand(network_data, island_buses, machines)
         K_share = haskey(machine, "R") ? gen["mbase"] / (base_mva * machine["R"]) : 0.0
         H += H_share
         K += K_share
+        haskey(machine, "H") && (D += gen["pmin"])      # power over speed in the swing equation (none of the test cases has GGOV1)
         push!(contributions, Dict("bus" => gen["gen_bus"], "mbase" => gen["mbase"], "H" => get(machine, "H", nothing),
             "R" => get(machine, "R", nothing), "H_share" => H_share, "K_share" => K_share))
     end

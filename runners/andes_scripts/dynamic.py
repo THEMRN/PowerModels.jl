@@ -20,6 +20,7 @@ Not modelled by ANDES (approximated when reading the dyr): GENSAL is approximate
 SCRX by SEXS with default parameters. Generator frequency relays (FRQTPAT), UFLS relays (LDSHBL) and
 the GGOV1 governor (which ANDES reads as a TGOV1) are our own ANDES models, in models/. ANDES's HYGOV is corrected to the PSS®E block diagram after
 setup (correct_hygov), and so are three exciters (correct_esdc1a, correct_exac2, correct_esst4b).
+The generators divide the mechanical power by the speed as PSS®E does (correct_swing_equation).
 
 Run `andes prepare` and then `python prepare_models.py` once after installing or upgrading ANDES;
 they generate the model code.
@@ -128,6 +129,42 @@ def correct_esst4b(ss):
         return
     esst4b.VB.lim.allow_adjust = False
     print(f"-- ESST4B corrected on {esst4b.n} units.")
+
+
+def correct_swing_equation(ss):
+    """
+    Divide the mechanical power by the speed in every generator's swing equation, as PSS®E does
+    (Program Application Guide, Volume II, eq. 15.2, with n the speed deviation in pu):
+
+        2H dn/dt = (Pmech - D n) / (1 + n) - Telec
+
+    ANDES 2.0 takes the governor's power as a torque and leaves the division out, which makes
+    every frequency dip slightly too deep. The Jacobian keeps ANDES's form, since the difference is
+    too small to matter to its Newton iterations. Call after ss.setup(). Recheck this when
+    upgrading ANDES.
+    """
+    n_corrected = 0
+    for gen_model in (ss.GENROU, ss.GENCLS):  # GENSAL is read as GENROU
+        if gen_model.n == 0:
+            continue
+        gen_model.calls.f = divide_power_by_speed(gen_model, gen_model.calls.f)
+        n_corrected += gen_model.n
+    print(f"-- Swing equation corrected on {n_corrected} generators.")
+
+
+def divide_power_by_speed(gen_model, calc_state_equations):
+    """The generated state equations of a generator model, with the torque (Pmech - D n) / speed in the one of the speed."""
+    speed_position = list(gen_model.states).index("omega")
+
+    def calc_corrected_equations(*args):  # arguments as ANDES calls it
+        equations = list(calc_state_equations(*args))
+        in_service = gen_model.ue.v
+        speed = np.where(in_service > 0, gen_model.omega.v, 1.0)  # pu, zero in ANDES for an offline generator
+        power = gen_model.tm.v - gen_model.D.v * (speed - 1)  # pu on the system base
+        equations[speed_position] = equations[speed_position] + in_service * (power / speed - power)
+        return tuple(equations)
+
+    return calc_corrected_equations
 
 
 def read_raw_block(raw_file, block_name):
@@ -450,6 +487,7 @@ correct_hygov(ss)
 correct_esdc1a(ss)
 correct_exac2(ss)
 correct_esst4b(ss)
+correct_swing_equation(ss)
 
 # ==================== Power flow ====================
 # check mismatch for all buses before solving power flow (at the RAW voltages)

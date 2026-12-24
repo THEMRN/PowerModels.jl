@@ -182,10 +182,11 @@ end
 """
 Numbers of one GGOV1 generator for the SFR model, on its turbine's base (`turbine_share` is that
 base over the system base). GGOV1 can't take the form of `calc_governor_unit`, because its droop
-follows the electrical power, which also carries the inertia's share of the deficit. Left out are its
-limits, as for every governor here, and Kdgov, Tc, Teng, Dm, KImw and db, which are zero in all our cases.
+follows the electrical power, which also carries the inertia's share of the deficit and the damping
+of `calc_island_frequency_params`. Left out are its limits, as for every governor here, and Kdgov,
+Tc, Teng, Dm, KImw and db, which are zero in all our cases.
 """
-function calc_ggov1_unit(machine, machine_share, turbine_share, pg)
+function calc_ggov1_unit(machine, machine_share, turbine_share, pg, pmin)
     valve_opening = pg / (turbine_share * machine["Kturb"]) + machine["Wfnl"]       # pu, from the case dispatch
 
     return (
@@ -196,6 +197,7 @@ function calc_ggov1_unit(machine, machine_share, turbine_share, pg)
         Kturb=machine["Kturb"],
         inertia_time=2 * get(machine, "H", 0.0) * machine_share / turbine_share,    # s, 2H on the turbine base
         fuel_speed_gain=machine["Fswitch"] * valve_opening,             # fuel flow per pu speed at a fixed valve
+        speed_damping=pmin / turbine_share,                             # torque per pu speed at a fixed power
         power_time=max(machine["Tpelec"], SFR_TIME_STEP),               # forward Euler needs a lag of at least one step
         valve_time=max(machine["Tact"], SFR_TIME_STEP),
         turbine_time=max(machine["Tb"], SFR_TIME_STEP),
@@ -204,13 +206,20 @@ end
 
 """
 Frequency response of an island on the system base: inertia `H` (s), governor gain
-`K` = Σ 1/R (pu), load damping `D` (pu) and each governor's own response, `governor_units`
+`K` = Σ 1/R (pu), damping `D` (pu) and each governor's own response, `governor_units`
 (`calc_governor_unit`) and `ggov1_units` (`calc_ggov1_unit`), from its online generators and loads.
+
+A generator's torque is its power over its speed, P/(1 + Δf) ≈ P - P Δf (PSS®E Program Application
+Guide, Volume II, eq. 15.2), so each generator damps by its own power. `D` is the load damping plus
+the minimum power of the generators, since the optimization may move them down to it. Those with
+GGOV1 are not in `D` but have it in their unit, because their droop holds the electrical power, which
+the damping then can't change once the frequency settles.
 """
 function calc_island_frequency_params(network_data, island_buses, machines)
     base_mva = network_data["baseMVA"]
     inertia = 0.0
     governor_gain = 0.0
+    generation_damping = 0.0
     governor_units = []
     ggov1_units = []
     gens = 0
@@ -227,20 +236,23 @@ function calc_island_frequency_params(network_data, island_buses, machines)
         inertia += machine_share * get(machine, "H", 0.0)
         gens += 1
 
-        haskey(machine, "R") || continue
-        if machine["model"] == "GGOV1"
-            if machine["Rselect"] != 1
-                println("Gen $(gen_id) at bus $(gen["gen_bus"]) has a GGOV1 without droop on electrical power (Rselect $(machine["Rselect"])), counted without governor")
-                continue
-            end
+        governor_model = get(machine, "model", "")
+        if governor_model == "GGOV1" && machine["Rselect"] == 1
             turbine_share = machine["Trate"] > 0 ? machine["Trate"] / base_mva : machine_share
             governor_gain += turbine_share / machine["R"]
-            push!(ggov1_units, calc_ggov1_unit(machine, machine_share, turbine_share, gen["pg"]))
-        else
+            push!(ggov1_units, calc_ggov1_unit(machine, machine_share, turbine_share, gen["pg"], gen["pmin"]))
+            governors += 1
+            continue
+        end
+
+        generation_damping += haskey(machine, "H") ? gen["pmin"] : 0.0        # no machine model, no swing equation
+        if governor_model == "GGOV1"
+            println("Gen $(gen_id) at bus $(gen["gen_bus"]) has a GGOV1 without droop on electrical power (Rselect $(machine["Rselect"])), counted without governor")
+        elseif haskey(machine, "R")
             governor_gain += machine_share / machine["R"]
             push!(governor_units, calc_governor_unit(machine, machine_share, gen["pg"]))
+            governors += 1
         end
-        governors += 1
     end
 
     island_load = sum(
@@ -253,7 +265,7 @@ function calc_island_frequency_params(network_data, island_buses, machines)
         "governor_gain" => governor_gain,
         "governor_units" => identity.(governor_units),      # concretely typed vectors, for the nadir search
         "ggov1_units" => identity.(ggov1_units),
-        "damping" => LOAD_DAMPING * island_load,
+        "damping" => LOAD_DAMPING * island_load + generation_damping,
         "gens" => gens,
         "governors" => governors,
     )
@@ -282,17 +294,18 @@ function step_governor_units!(states, units, df, time_step)
 end
 
 """
-Total power (pu) of the GGOV1 `units` at frequency deviation `df` (pu) and its rate `acceleration`
-(pu/s), advancing each one forward Euler step. `states` has one column per unit: measured
-electrical power, governor integral, valve and turbine power deviations (pu, turbine base).
+Total power (pu) of the GGOV1 `units`, their damping included, at frequency deviation `df` (pu) and
+its rate `acceleration` (pu/s), advancing each one forward Euler step. `states` has one column per
+unit: measured electrical power, governor integral, valve and turbine power deviations (pu, turbine base).
 """
 function step_ggov1_units!(states, units, df, acceleration, time_step)
     total_response = 0.0
     for (i, unit) in enumerate(units)
         measured_power, integral, valve, turbine_power = states[1, i], states[2, i], states[3, i], states[4, i]
-        total_response += unit.turbine_share * turbine_power
+        shaft_power = turbine_power - unit.speed_damping * df
+        total_response += unit.turbine_share * shaft_power
 
-        electrical_power = turbine_power - unit.inertia_time * acceleration     # the inertia gives power while the speed falls
+        electrical_power = shaft_power - unit.inertia_time * acceleration       # the inertia gives power while the speed falls
         speed_error = -df - unit.R * measured_power
         fuel_command = unit.Kp * speed_error + integral
         fuel_flow = valve + unit.fuel_speed_gain * df
