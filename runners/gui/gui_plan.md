@@ -94,6 +94,7 @@ Planned files:
 runners/gui/
   gui_plan.md            this plan
   worker.jl              Julia side: job loop, handlers, settings → run
+  WorkerWarmup/          Julia side: a package that keeps the compiled code of a run on disk, loaded by worker.jl
   network_layout.jl      Julia side: where the buses of a case stand on the Network page (no PowerModels in it)
   app.py                 entry point: python runners/gui/app.py [--port N] [--no-browser]
   start_gui.bat          double-click launcher for app.py (passes its arguments on)
@@ -217,7 +218,7 @@ The worker writes ordinary log lines (its own prints, Ipopt and `dynamic.py`) pl
 Rules on the worker side:
 - **Writing a control line.** Ipopt and Julia share the output, so a control line has to start on a fresh line. First call `Libc.flush_cstdio()` and print `"\n"`. Then print `@@<kind> <json>` on one line and call `flush(stdout)`.
 - **Errors.** Every handler runs inside `try`/`catch`. An error prints its stack trace, then sends `@@error` and `@@done ok=false`. The worker never exits on a job error.
-- **Reloading runner files.** Before each `run`, the worker re-includes the runner files: `calc_line_flow.jl`, `excel_generator.jl`, `utils.jl` and `islanding_core.jl`. Edits to them then apply without a restart. After re-including, call their functions through `Base.invokelatest`; otherwise Julia's world age runs the old methods. Edits to `src/`, `frequency.jl` or `voltage.jl` need Restart Julia.
+- **Reloading runner files.** Before a `run`, the worker includes the runner files again (`calc_line_flow.jl`, `excel_generator.jl`, `utils.jl` and `islanding_core.jl`) when a `.jl` file in `runners/` changed since it last did. Edits to them then apply without a restart. After re-including, call their functions through `Base.invokelatest`; otherwise Julia's world age runs the old methods. Edits to `src/`, `frequency.jl` or `voltage.jl` need Restart Julia.
 
 Rules on the GUI side:
 - **Starting the worker.** Start it with `cwd` set to the repo root and with `PYTHONUNBUFFERED=1` and `PYTHONIOENCODING=utf-8` in its environment. `dynamic.py` inherits both, so its output streams and decodes correctly.
@@ -2565,3 +2566,31 @@ Julia reads `network_layout.jl` and `worker.jl` when it starts, and the app keep
 *A known closeness.* A bus with a generator has its group's colour darkened (`GEN_SHADE`). The darkened green is ΔE 6.1 from the dark green, the eleventh colour, which only a case with eleven groups or more uses. The square shape still tells them apart.
 
 The app reads `network_view.py` when it starts, so this change shows after the app is started again.
+
+**Runs made faster (2026-12-24), at the user's request:** "look into the gui, see how you can improve the performance and speed of things".
+
+*Where the time went.* The solve of a warm savnw run takes 0.05 s, and the run took 3.7 s. The worker included the runner files again before every run, so Julia compiled them again every time. On a fresh Julia the first run took about 40 s, nearly all of it compiling. In the ANDES script on ACTIVSg500, writing the channel file took 6 of the 27 s.
+
+*What changed.* No result changes.
+- **The runner files** are included again only when a `.jl` file in `runners/` has another modification time than when they were last included (`include_runner_files` in `worker.jl`). A file that fails to load is tried again at the next run.
+- **`WorkerWarmup/`** is a small Julia package that `worker.jl` loads first and uses nothing from. While Julia precompiles it, it runs an example without simulation (`test/data/pti/case73.raw`, `flow_shed`, once with both securities), so the compiled code of PowerModels, JuMP, Ipopt and XLSX is kept on disk. Julia precompiles it again, about a minute, at the first start after a change in `src/`, `frequency.jl`, `voltage.jl` or a runner file. Without it the worker warns and works as before. It is found through `LOAD_PATH`, and `Project.toml` of the repo is as it was.
+- **The channel file** is written by `write_channel_file` in `andes_scripts/dynamic.py`, a row at a time and at gzip's level 6 (9 before). The text is that of pandas, and the file is 5 % larger.
+- **The UFLS relays** (`ldshbl.py`) look only at the stages that have picked up or are below their frequency.
+- **History** reads the folders at a stage of a run only while it is the page shown, and otherwise once when it is shown again (`is_page_shown` and `on_page_shown` in `ctx.client_state()`). Each reading takes 0.09 s, during which the whole app waits.
+
+*Times,* from the job to its end in the worker, on a copy of the cases:
+
+| What | Before | After |
+|---|---|---|
+| From starting Julia to the end of the first run, savnw without simulation | 52 s | 15.5 s |
+| A later run of savnw, without simulation | 3.7 s | 0.3 s |
+| A later run of ACTIVSg500, without simulation | 5.1 s | 1.5 s |
+| The ANDES script on ACTIVSg500 | 26.5 s | 20.4 s |
+
+*Checked.*
+- The objectives of the savnw and ACTIVSg500 runs are the same to the last digit.
+- The old and the new ANDES script gave the same channel text, `ufls_shed.json`, `frequency_stats.json`, `voltage_stats.json` and console on savnw and ACTIVSg500 without a UFLS shed, on two savnw runs with one (4 and 2 stages), and on ACTIVSg500 with raised relay frequencies (34 stages).
+- An edit of `utils.jl` reached the next run without a restart. A broken `utils.jl` failed the run, and the repaired one worked.
+- In the app (test instance on 8090, headless browser), History had both runs that ended while the Run page was shown, and followed a third one from running to finished.
+
+*Not done.* Most of what is left of a simulated run is ANDES itself (16.5 s of the 20.4 s on ACTIVSg500). A batch simulates one run after the other.

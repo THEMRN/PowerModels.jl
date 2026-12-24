@@ -273,6 +273,7 @@ class HistoryPage:
         self.shown_details = None  # the run whose details are on show, as it was then
         self.read_at = ""  # clock time the folders were last read
         self.running = set()  # (number, stages reached) of this session's runs that are running
+        self.outdated = False  # a run changed since the folders were read, while another page was shown
         self.load_request = 0  # counts Load into Run clicks: a newer one replaces one still waiting for Julia
 
     # -------------------- layout --------------------
@@ -332,6 +333,7 @@ class HistoryPage:
         """Read results/psse again, keeping the filters and the selection."""
         self.rows, unreadable = results_index.scan_results(self.ctx.repo_root)
         self.read_at = datetime.now().strftime("%H:%M:%S")
+        self.outdated = False
         running = self.ctx.runs.find_running()
         if running is not None:
             folder = results_index.calc_folder_name(running["settings"])
@@ -345,15 +347,25 @@ class HistoryPage:
         """
         A run of this session started, reached a stage or ended: read the folders again, so it
         shows as it is (its settings file is written when it starts to solve). Other changes, such
-        as a new log line, do not read them.
+        as a new log line, do not read them. Reading them holds up the whole app for a moment, so
+        while another page is shown they are read once, when this one is shown again (`page_shown`).
         """
         running = {
             (record["number"], len(record["stages"]))
             for record in self.ctx.runs.records
             if record["status"] == "running"
         }
-        if running != self.running:
-            self.running = running
+        if running == self.running:
+            return
+        self.running = running
+        if self.client_state["is_page_shown"](TITLE):
+            self.refresh()
+        else:
+            self.outdated = True
+
+    def page_shown(self, event):
+        """A page of this browser tab was brought forward: when it is this one, show the runs as they are now."""
+        if event.value == TITLE and self.outdated:
             self.refresh()
 
     def _offer_choices(self):
@@ -559,5 +571,6 @@ def build(ctx):
     """The History page of one browser tab."""
     page = HistoryPage(ctx, ctx.client_state())
     page.build()
+    page.client_state["on_page_shown"](page.page_shown)
     remove = ctx.runs.on_change(page.runs_changed)
     ui.context.client.on_delete(remove)

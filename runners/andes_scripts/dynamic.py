@@ -25,6 +25,9 @@ Run `andes prepare` and then `python prepare_models.py` once after installing or
 they generate the model code.
 """
 
+import csv
+import gzip
+import os
 import sys
 import json
 import time
@@ -245,6 +248,22 @@ def write_frequency_stats_json(output_dir, frequency_deviation, end_time, stoppe
     }
     with open(output_dir / "frequency_stats.json", "w") as file:
         json.dump(record, file, indent=2)
+
+
+def write_channel_file(path, df):
+    """
+    Write the channels to a gzipped CSV with 6 significant digits, a missing value left empty: the
+    text of df.to_csv(path, index=False, float_format="%.6g"), in about a quarter of its time. A
+    whole row is formatted at once (ACTIVSg500 has 4.5 million values), at gzip's normal level.
+    """
+    row_format = ",".join(["%.6g"] * df.shape[1]) + os.linesep
+    with gzip.open(path, "wt", encoding="utf-8", newline="", compresslevel=6) as file:
+        csv.writer(file, lineterminator=os.linesep).writerow(df.columns)
+        for values in df.to_numpy():
+            row = row_format % tuple(values.tolist())
+            if np.isnan(values).any():
+                row = row.replace("nan", "")
+            file.write(row)
 
 
 def find_dead_island_buses(ss, tripped_lines):
@@ -650,7 +669,7 @@ df = pd.DataFrame(channels)
 
 output_file = output_dir / f"output_andes_{now}.csv.gz"
 print(f"-- output file: {output_file}")
-df.to_csv(output_file, index=False, float_format="%.6g")
+write_channel_file(output_file, df)
 
 # ==================== Stability metrics and report ====================
 voltage_stats = build_voltage_stats_json(df, TIME_COL, load_bus_numbers, EVENT_TIME, SIM_END_TIME)

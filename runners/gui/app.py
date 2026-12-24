@@ -226,7 +226,10 @@ def main_page():
             ui.label(TITLE).classes("brand-title")
         with ui.tabs() as tabs:
             page_tabs = [ui.tab(page.TITLE) for page in PAGES]
-        ctx.client_state()["show_page"] = tabs.set_value  # show_page(TITLE) brings a page of this tab forward
+        client_state = ctx.client_state()
+        client_state["show_page"] = tabs.set_value  # show_page(TITLE) brings a page of this tab forward
+        client_state["is_page_shown"] = lambda title: tabs.value == title
+        client_state["on_page_shown"] = tabs.on_value_change  # its listener gets an event whose value is the page's TITLE
         with ui.element("div").classes("header-end"):
             build_worker_state()
             build_quit()

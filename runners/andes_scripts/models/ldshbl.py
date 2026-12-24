@@ -123,28 +123,31 @@ class LDSHBL(LDSHBLData, Model):
         t_measured = t - self.system.TDS.h  # s, time of the values seen now
         frequency = self.f.v * self.fn.v  # Hz
 
-        for i in range(self.n):
+        # only the stages still to act that have picked up or are below their frequency: in most
+        # time steps there are none, and a Python loop over every relay is slow on a large case
+        above_frequency = frequency[:, np.newaxis] >= self.stage_frequency
+        at_rest = above_frequency & np.isnan(self.pickup_start) & np.isnan(self.breaker_open_time)
+        to_check = ~at_rest & ~self.stage_done & (self.stage_fraction > 0.0)
+
+        for i, stage in np.argwhere(to_check).tolist():
             if self.ue.v[i] == 0:
                 continue  # load offline
-            for stage in range(N_STAGES):
-                if self.stage_done[i, stage] or self.stage_fraction[i, stage] <= 0.0:
-                    continue
 
-                # pickup: the frequency stays below the stage frequency for the stage pickup time
-                if np.isnan(self.breaker_open_time[i, stage]):
-                    if frequency[i] >= self.stage_frequency[i, stage]:
-                        self.pickup_start[i, stage] = np.nan
-                        continue
-                    if np.isnan(self.pickup_start[i, stage]):
-                        self.pickup_start[i, stage] = t_measured
-                    if t_measured - self.pickup_start[i, stage] < self.stage_pickup_time[i, stage]:
-                        continue
-                    self.breaker_open_time[i, stage] = t_measured + self.tb.v[i]
-
-                # breaker: opens tb after pickup
-                if t_measured < self.breaker_open_time[i, stage]:
+            # pickup: the frequency stays below the stage frequency for the stage pickup time
+            if np.isnan(self.breaker_open_time[i, stage]):
+                if frequency[i] >= self.stage_frequency[i, stage]:
+                    self.pickup_start[i, stage] = np.nan
                     continue
-                self.shed_load(i, stage, t_measured, frequency[i])
+                if np.isnan(self.pickup_start[i, stage]):
+                    self.pickup_start[i, stage] = t_measured
+                if t_measured - self.pickup_start[i, stage] < self.stage_pickup_time[i, stage]:
+                    continue
+                self.breaker_open_time[i, stage] = t_measured + self.tb.v[i]
+
+            # breaker: opens tb after pickup
+            if t_measured < self.breaker_open_time[i, stage]:
+                continue
+            self.shed_load(i, stage, t_measured, frequency[i])
 
     def shed_load(self, i, stage, t_shed, frequency_hz):
         """

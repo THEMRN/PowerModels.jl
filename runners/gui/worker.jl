@@ -10,8 +10,18 @@
 # as result_<timestamp>.json. The protocol, the settings schema and the result summary are in
 # runners/gui/gui_plan.md ("Contracts").
 #
-# Packages load once; the runner files are re-included before every run, so edits to
-# them apply without a restart. Edits to src/, frequency.jl or voltage.jl need a restart.
+# Packages load once; the runner files are included again before a run when one of them changed,
+# so edits to them apply without a restart. Edits to src/, frequency.jl or voltage.jl need a restart.
+
+# the code a run needs, compiled in an earlier session (WorkerWarmup.jl): without it the worker
+# works the same, only its first run compiles for about 40 s
+push!(LOAD_PATH, @__DIR__)
+println("Loading Julia packages (about a minute when src/ or a runner file changed since the last start)")
+try
+    @eval using WorkerWarmup
+catch err
+    println("Warning: WorkerWarmup was not loaded, so the first run will be slow: ", sprint(showerror, err))
+end
 
 using PowerModels
 using Ipopt
@@ -98,11 +108,32 @@ end
 
 
 # ==================== Runner files and cases ====================
-"Include the runner files into Main, as islanding.jl does; called at startup and before every run."
+# modification times of the files in runners/ when the runner files were last included, by file name
+const INCLUDED_TIMES = Dict{String,Float64}()
+
+"Modification times (Unix) of the .jl files in runners/, by file name: the runner files and the files they include."
+function find_runner_times()
+    times = Dict{String,Float64}()
+    for file in readdir(RUNNERS_DIR)
+        endswith(file, ".jl") || continue
+        times[file] = mtime(joinpath(RUNNERS_DIR, file))
+    end
+    return times
+end
+
+"""
+Include the runner files into Main, as islanding.jl does, when a file in runners/ changed since
+they were last included; called at startup and before every run. Julia compiles an included
+function anew, which took about 3 s in every run, so unchanged files are not included again.
+"""
 function include_runner_files()
+    runner_times = find_runner_times()
+    runner_times == INCLUDED_TIMES && return
     for file in RUNNER_FILES
         Base.include(Main, joinpath(RUNNERS_DIR, file))
     end
+    merge!(empty!(INCLUDED_TIMES), runner_times)    # after the includes, so a file that failed to load is tried again
+    return
 end
 
 # parsed cases, by .raw path: (modification time, network data)
@@ -1583,7 +1614,7 @@ function send_partial_summary(job, solved_run)
 end
 
 """
-Run a scenario: re-include the runner files so edits apply, run the settings reporting each
+Run a scenario: include the runner files again if they changed, run the settings reporting each
 stage, then keep the report information in the results folder and send it as @@result. Both
 calls go through invokelatest, so they see the re-included runner functions. A run with the
 dynamic simulation also sends its results as far as the solve, before the simulation.
