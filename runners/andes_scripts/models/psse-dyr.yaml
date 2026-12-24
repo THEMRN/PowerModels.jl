@@ -1,4 +1,4 @@
-# PSS/E dyr records of the models in this folder, in the format of ANDES's own andes/io/psse-dyr.yaml.
+# PSS/E dyr records that ANDES lacks or reads wrongly, in the format of ANDES's own andes/io/psse-dyr.yaml.
 # An entry here replaces the ANDES entry with the same name (`register_models`).
 
 GGOV1:
@@ -83,3 +83,56 @@ GGOV1:
         Tsb: Tsb
         Rup: Rup
         Rdown: Rdown
+
+# ANDES 2.0 has these columns in another order, so it reads VAMAX as the gain KA and VRMAX as KF.
+# The order here is the one of the PSS/E Model Library, 6.26. Recheck this when upgrading ANDES.
+ESAC1A:
+    inputs:
+        - BUS
+        - ID
+        - TR
+        - TB
+        - TC
+        - KA
+        - TA
+        - VAMAX
+        - VAMIN
+        - TE
+        - KF
+        - TF
+        - KC
+        - KD
+        - KE
+        - E1
+        - SE1
+        - E2
+        - SE2
+        - VRMAX
+        - VRMIN
+    destination: ESAC1A
+    find:
+        syn:
+            SynGen:
+                bus: BUS
+                subidx: ID
+    outputs:
+        syn: syn
+        TR: TR
+        TB: TB
+        TC: TC
+        KA: KA
+        TA: TA
+        VAMAX: VAMAX
+        VAMIN: VAMIN
+        TE: TE
+        KF: KF
+        TF: TF
+        KC: KC
+        KD: KD
+        KE: KE
+        E1: E1
+        SE1: SE1
+        E2: E2
+        SE2: SE2
+        VRMAX: VRMAX
+        VRMIN: VRMIN
