@@ -331,8 +331,9 @@ The page opens in your browser at `http://localhost:8080`. Two options change th
 If the port is already in use, the GUI is most likely running already, and the command only opens
 its page.
 
-At the top right, the Julia state first reads *Julia starting* and then *Julia ready*. The form
-reads the list of cases from Julia and fills itself. The first run after Julia starts is slower,
+At the top right, the Julia state first reads *Julia starting* and then *Julia ready*. The first
+time, and after an update of the project, *Julia starting* can stay for a minute or more while Julia
+compiles. The form reads the list of cases from Julia and fills itself. The first run after Julia starts is slower,
 because Julia compiles as it goes. On a slower computer it can take a few minutes. The status strip says so while it
 happens (@sec-strip).
 
