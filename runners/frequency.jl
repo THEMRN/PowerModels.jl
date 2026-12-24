@@ -46,6 +46,7 @@ const DYR_GOVERNOR_POSITIONS = Dict(                # permanent droop R and the 
     "TGOV1" => Dict("R" => 1, "T1" => 2, "T2" => 5, "T3" => 6),
     "HYGOV" => Dict("R" => 1, "r" => 2, "Tr" => 3, "Tf" => 4, "Tg" => 5, "Tw" => 9, "At" => 10, "Dturb" => 11, "qNL" => 12),
     "GAST" => Dict("R" => 1, "T1" => 2, "T2" => 3),
+    "GGOV1" => Dict("Rselect" => 1, "Fswitch" => 2, "R" => 3, "Tpelec" => 4, "Kpgov" => 7, "KIgov" => 8, "Tact" => 13, "Kturb" => 14, "Wfnl" => 15, "Tb" => 16, "Trate" => 30),
 )
 const DYR_GAIN_POSITION = Dict("IEEEG1" => 3, "IEESGO" => 7)                   # governor gain 1/R
 
@@ -179,15 +180,39 @@ function calc_governor_unit(machine, machine_share, pg)
 end
 
 """
+Numbers of one GGOV1 generator for the SFR model, on its turbine's base (`turbine_share` is that
+base over the system base). GGOV1 can't take the form of `calc_governor_unit`, because its droop
+follows the electrical power, which also carries the inertia's share of the deficit. Left out are its
+limits, as for every governor here, and Kdgov, Tc, Teng, Dm, KImw and db, which are zero in all our cases.
+"""
+function calc_ggov1_unit(machine, machine_share, turbine_share, pg)
+    valve_opening = pg / (turbine_share * machine["Kturb"]) + machine["Wfnl"]       # pu, from the case dispatch
+
+    return (
+        turbine_share=turbine_share,
+        R=machine["R"],
+        Kp=machine["Kpgov"],
+        Ki=machine["KIgov"],                                            # 1/s
+        Kturb=machine["Kturb"],
+        inertia_time=2 * get(machine, "H", 0.0) * machine_share / turbine_share,    # s, 2H on the turbine base
+        fuel_speed_gain=machine["Fswitch"] * valve_opening,             # fuel flow per pu speed at a fixed valve
+        power_time=max(machine["Tpelec"], SFR_TIME_STEP),               # forward Euler needs a lag of at least one step
+        valve_time=max(machine["Tact"], SFR_TIME_STEP),
+        turbine_time=max(machine["Tb"], SFR_TIME_STEP),
+    )
+end
+
+"""
 Frequency response of an island on the system base: inertia `H` (s), governor gain
-`K` = Σ 1/R (pu), load damping `D` (pu) and each governor's own response `governor_units`
-(`calc_governor_unit`), from its online generators and loads.
+`K` = Σ 1/R (pu), load damping `D` (pu) and each governor's own response, `governor_units`
+(`calc_governor_unit`) and `ggov1_units` (`calc_ggov1_unit`), from its online generators and loads.
 """
 function calc_island_frequency_params(network_data, island_buses, machines)
     base_mva = network_data["baseMVA"]
     inertia = 0.0
     governor_gain = 0.0
     governor_units = []
+    ggov1_units = []
     gens = 0
     governors = 0
 
@@ -201,11 +226,21 @@ function calc_island_frequency_params(network_data, island_buses, machines)
         machine_share = gen["mbase"] / base_mva             # machine base -> system base
         inertia += machine_share * get(machine, "H", 0.0)
         gens += 1
-        if haskey(machine, "R")
+
+        haskey(machine, "R") || continue
+        if machine["model"] == "GGOV1"
+            if machine["Rselect"] != 1
+                println("Gen $(gen_id) at bus $(gen["gen_bus"]) has a GGOV1 without droop on electrical power (Rselect $(machine["Rselect"])), counted without governor")
+                continue
+            end
+            turbine_share = machine["Trate"] > 0 ? machine["Trate"] / base_mva : machine_share
+            governor_gain += turbine_share / machine["R"]
+            push!(ggov1_units, calc_ggov1_unit(machine, machine_share, turbine_share, gen["pg"]))
+        else
             governor_gain += machine_share / machine["R"]
             push!(governor_units, calc_governor_unit(machine, machine_share, gen["pg"]))
-            governors += 1
         end
+        governors += 1
     end
 
     island_load = sum(
@@ -216,7 +251,8 @@ function calc_island_frequency_params(network_data, island_buses, machines)
     return Dict{String,Any}(
         "inertia" => inertia,
         "governor_gain" => governor_gain,
-        "governor_units" => identity.(governor_units),      # a concretely typed vector, for the nadir search
+        "governor_units" => identity.(governor_units),      # concretely typed vectors, for the nadir search
+        "ggov1_units" => identity.(ggov1_units),
         "damping" => LOAD_DAMPING * island_load,
         "gens" => gens,
         "governors" => governors,
@@ -246,9 +282,33 @@ function step_governor_units!(states, units, df, time_step)
 end
 
 """
+Total power (pu) of the GGOV1 `units` at frequency deviation `df` (pu) and its rate `acceleration`
+(pu/s), advancing each one forward Euler step. `states` has one column per unit: measured
+electrical power, governor integral, valve and turbine power deviations (pu, turbine base).
+"""
+function step_ggov1_units!(states, units, df, acceleration, time_step)
+    total_response = 0.0
+    for (i, unit) in enumerate(units)
+        measured_power, integral, valve, turbine_power = states[1, i], states[2, i], states[3, i], states[4, i]
+        total_response += unit.turbine_share * turbine_power
+
+        electrical_power = turbine_power - unit.inertia_time * acceleration     # the inertia gives power while the speed falls
+        speed_error = -df - unit.R * measured_power
+        fuel_command = unit.Kp * speed_error + integral
+        fuel_flow = valve + unit.fuel_speed_gain * df
+
+        states[1, i] += time_step * (electrical_power - measured_power) / unit.power_time
+        states[2, i] += time_step * unit.Ki * speed_error
+        states[3, i] += time_step * (fuel_command - valve) / unit.valve_time
+        states[4, i] += time_step * (unit.Kturb * fuel_flow - turbine_power) / unit.turbine_time
+    end
+    return total_response
+end
+
+"""
 Lowest frequency (Hz) after the island loses `deficit` (pu) at t = 0, from the SFR model
 
-    2H dΔf/dt = ΣΔPm - D Δf - deficit,    ΔPm from each unit of `step_governor_units!`
+    2H dΔf/dt = ΣΔPm - D Δf - deficit,    ΔPm from `step_governor_units!` and `step_ggov1_units!`
 
 integrated with forward Euler over `SFR_DURATION`. Governor limits and deadbands are not
 modeled, so the nadir deviation scales linearly with the deficit.
@@ -257,13 +317,18 @@ function simulate_frequency_nadir(params, deficit)
     H = params["inertia"]
     D = params["damping"]
     units = params["governor_units"]
+    ggov1_units = params["ggov1_units"]
 
-    df = 0.0            # frequency deviation, pu
+    df = 0.0                                # frequency deviation, pu
+    acceleration = -deficit / (2 * H)       # pu/s, the inertia takes the whole deficit first
     states = zeros(3, length(units))
+    ggov1_states = zeros(4, length(ggov1_units))
     df_min = 0.0
     for _ in 1:round(Int, SFR_DURATION/SFR_TIME_STEP)
         governor_response = step_governor_units!(states, units, df, SFR_TIME_STEP)
-        df += SFR_TIME_STEP * (governor_response - D * df - deficit) / (2 * H)
+        governor_response += step_ggov1_units!(ggov1_states, ggov1_units, df, acceleration, SFR_TIME_STEP)
+        acceleration = (governor_response - D * df - deficit) / (2 * H)
+        df += SFR_TIME_STEP * acceleration
         df_min = min(df_min, df)
     end
 

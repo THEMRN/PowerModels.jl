@@ -1,0 +1,85 @@
+# PSS/E dyr records of the models in this folder, in the format of ANDES's own andes/io/psse-dyr.yaml.
+# An entry here replaces the ANDES entry with the same name (`register_models`).
+
+GGOV1:
+    inputs:
+        - BUS
+        - ID
+        - Rselect
+        - Fswitch
+        - R
+        - Tpelec
+        - maxerr
+        - minerr
+        - Kpgov
+        - KIgov
+        - Kdgov
+        - Tdgov
+        - VMAX
+        - VMIN
+        - Tact
+        - Kturb
+        - Wfnl
+        - Tb
+        - Tc
+        - Teng
+        - Tfload
+        - Kpload
+        - KIload
+        - Ldref
+        - Dm
+        - Ropen
+        - Rclose
+        - KImw
+        - Aset
+        - Ka
+        - Ta
+        - Trate
+        - db
+        - Tsa
+        - Tsb
+        - Rup
+        - Rdown
+    destination: GGOV1
+    find:
+        syn:
+            SynGen:
+                bus: BUS
+                subidx: ID
+    outputs:
+        syn: syn
+        Tn: Trate
+        Rselect: Rselect
+        Fswitch: Fswitch
+        R: R
+        Tpelec: Tpelec
+        maxerr: maxerr
+        minerr: minerr
+        Kpgov: Kpgov
+        KIgov: KIgov
+        Kdgov: Kdgov
+        Tdgov: Tdgov
+        VMAX: VMAX
+        VMIN: VMIN
+        Tact: Tact
+        Kturb: Kturb
+        Wfnl: Wfnl
+        Tb: Tb
+        Tc: Tc
+        Teng: Teng
+        Tfload: Tfload
+        Kpload: Kpload
+        KIload: KIload
+        Ldref: Ldref
+        Dm: Dm
+        Ropen: Ropen
+        Rclose: Rclose
+        KImw: KImw
+        Aset: Aset
+        Ka: Ka
+        Ta: Ta
+        db: db
+        Tsa: Tsa
+        Tsb: Tsb
+        Rup: Rup
+        Rdown: Rdown

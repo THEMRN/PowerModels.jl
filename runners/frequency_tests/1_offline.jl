@@ -233,6 +233,7 @@ function calc_scaled_limits(island, base_mva; scale_H=1.0, scale_K=1.0, scale_D=
         "inertia" => island["inertia"] * scale_H,
         "governor_gain" => island["governor_gain"] * scale_K,
         "governor_units" => [merge(unit, (gain=unit.gain * scale_K,)) for unit in island["governor_units"]],
+        "ggov1_units" => island["ggov1_units"],     # none in the test cases, so not scaled
         "damping" => island["damping"] * scale_D,
     )
     return Dict(

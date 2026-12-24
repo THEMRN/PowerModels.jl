@@ -12,12 +12,17 @@ import logging
 
 import andes
 
-from models import register_models
+from models import MODEL_FILES, register_models
 
 andes.config_logger(stream_level=logging.INFO)
 register_models()
 
-# autogen_stale=False and nomp=True keep the code generation in this process; the worker processes
-# ANDES would start otherwise don't have the models registered
-ss = andes.System(autogen_stale=False)
-ss.prepare(incremental=True, nomp=True)
+our_models = []
+for _, class_names in MODEL_FILES:
+    our_models.extend(class_names)
+
+# no_undill=True: don't load the existing code, which fails after a variable of a model was renamed and
+# makes ANDES regenerate everything. nomp=True keeps the code generation in this process; the worker
+# processes ANDES would start otherwise don't have the models registered
+ss = andes.System(no_undill=True)
+ss.prepare(models=our_models, nomp=True)

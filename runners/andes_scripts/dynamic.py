@@ -17,8 +17,8 @@ log. An area study (run_info.json "group_kind") reports the UFLS shed by area, a
 zone.
 
 Not modelled by ANDES (approximated when reading the dyr): GENSAL is approximated by GENROU and
-SCRX by SEXS with default parameters. Generator frequency relays (FRQTPAT) and UFLS relays (LDSHBL)
-are our own ANDES models, in models/. ANDES's HYGOV is corrected to the PSS®E block diagram after
+SCRX by SEXS with default parameters. Generator frequency relays (FRQTPAT), UFLS relays (LDSHBL) and
+the GGOV1 governor (which ANDES reads as a TGOV1) are our own ANDES models, in models/. ANDES's HYGOV is corrected to the PSS®E block diagram after
 setup (correct_hygov), and so are three exciters (correct_esdc1a, correct_exac2, correct_esst4b).
 
 Run `andes prepare` and then `python prepare_models.py` once after installing or upgrading ANDES;
@@ -346,7 +346,7 @@ andes.config_logger(stream_level=logging.WARNING, log_path=str(output_dir), log_
 # and prepare_models.py
 print("-- Loading case...")
 load_start = time.perf_counter()
-register_models()  # our models (FRQTPAT, LDSHBL), before ANDES creates the system
+register_models()  # our models (FRQTPAT, LDSHBL, GGOV1), before ANDES creates the system
 ss = andes.load(
     raw_file_pth,
     addfile=dyr_file_pth if run_dynamics else None,
